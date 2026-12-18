@@ -1,0 +1,70 @@
+"""The literature the tuner is built on.
+
+``REFERENCES`` maps a key to a :class:`Reference`. The design methods cite
+these in their docstrings, and a design carries the ones it used.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+__all__ = ["REFERENCES", "Reference"]
+
+
+@dataclass(frozen=True)
+class Reference:
+    """A publication. ``str()`` gives the full citation and ``short`` the
+    author-year form."""
+
+    authors: str
+    year: int
+    title: str
+    where: str
+    link: str
+
+    @property
+    def short(self) -> str:
+        families = [a.split(",")[0].strip() for a in self.authors.split("&")]
+        names = " & ".join(families) if len(families) < 3 else f"{families[0]} et al."
+        return f"{names} ({self.year})"
+
+    def __str__(self) -> str:
+        return f"{self.authors} ({self.year}). {self.title}. {self.where}. {self.link}"
+
+
+REFERENCES: dict[str, Reference] = {
+    # The design equations
+    "astrom1984": Reference(
+        "Åström, K. J. & Hägglund, T.", 1984,
+        "Automatic tuning of simple regulators with specifications on phase and amplitude margins",
+        "Automatica 20(5), 645-651", "https://doi.org/10.1016/0005-1098(84)90014-1"),
+    "ziegler1942": Reference(
+        "Ziegler, J. G. & Nichols, N. B.", 1942,
+        "Optimum settings for automatic controllers",
+        "Transactions of the ASME 64(8), 759-765", "https://doi.org/10.1115/1.4019264"),
+    "astrom2004": Reference(
+        "Åström, K. J. & Murray, R. M.", 2004,
+        "PID control",
+        "Chapter 8 of a draft of Feedback Systems, 3 November 2004, Caltech CDS 101",
+        "https://www.cds.caltech.edu/~murray/courses/cds101/fa04/caltech/am04_ch8-3nov04.pdf"),
+    # Limits and robustness
+    "astrom2002": Reference(
+        "Åström, K. J.", 2002,
+        "PID control",
+        "Chapter 6 of Control System Design, lecture notes",
+        "https://www.cds.caltech.edu/~murray/courses/cds101/fa02/caltech/astrom-ch6.pdf"),
+    "astrom2021": Reference(
+        "Åström, K. J. & Murray, R. M.", 2021,
+        "Feedback Systems: An Introduction for Scientists and Engineers",
+        "2nd ed., Princeton University Press", "https://fbswiki.org"),
+    "garpinger2015": Reference(
+        "Garpinger, O.", 2015,
+        "Analysis and Design of Software-Based Optimal PID Controllers",
+        "Doctoral thesis, Lund University", "https://lucris.lub.lu.se/ws/files/3650342/5275184.pdf"),
+    # Used to test the PI design
+    "preitl2012": Reference(
+        "Preitl, S. & Stînean, A.-I. & Precup, R.-E. & Preitl, Z. & Petriu, E. M. & Dragoş, C.-A. & Rădac, M.-B.", 2012,
+        "Controller design methods for driving systems based on extensions of symmetrical optimum "
+        "method with DC and BLDC motor applications",
+        "IFAC Proceedings Volumes 45(3), 264-269", "https://doi.org/10.3182/20120328-3-IT-3014.00045"),
+}
