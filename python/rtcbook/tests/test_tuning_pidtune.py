@@ -54,6 +54,7 @@ def test_pi_request_never_becomes_a_pid(motor):
 def test_integrator_has_more_margin_than_asked():
     C = quiet(PLANTS["nmp2"][0], "PIDF", 0.1)
     assert C.kind == "i" and C.phase_margin == pytest.approx(61.6, abs=0.05)
+    assert C.citation == "Åström & Murray (2004), eq. 8.13"
     assert any("above the 60° asked for" in note for note in C.notes)
 
 
@@ -178,6 +179,20 @@ def test_high_ms_warns():
     assert len(record) == 1 and C.Ms > 2 and C.kind == "pidf"
 
 
+def test_ms_just_above_the_limit_warns():
+    with pytest.warns(UserWarning, match=r"Ms is 2\.08"):
+        pidtune(PLANTS["lag8"][0], "PIDF", 0.15)
+
+
+def test_high_mt_is_noted():
+    """Garpinger's range is for both peaks. Mt alone gets a note."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        C = pidtune(PLANTS["unst"][0], "PID", 1.32)
+    assert C.Ms < 2 < C.Mt
+    assert any(note.startswith("Mt is 2.82; Garpinger (2015)") for note in C.notes)
+
+
 def test_note_when_a_pi_would_do(motor):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -209,6 +224,64 @@ def test_errors_explain_themselves(motor):
         pidtune(PLANTS["osc"][0], "PIDF", 0.3)
 
 
+def test_lag_that_no_type_has():
+    with pytest.raises(ValueError, match="the controller must lag by 112.4°: a PI can't lag by more than 90.0°"):
+        pidtune(PLANTS["reson"][0], "PI", 0.5)
+
+
+def test_margin_has_no_slack():
+    """The integrator's other crossover has an 11.2° margin."""
+    with pytest.raises(ValueError, match="an integrator has only a 11.2° margin"):
+        pidtune(PLANTS["osc"][0], "PI", 0.3, 12.0)
+    assert quiet(PLANTS["osc"][0], "PI", 0.3, 11.0).kind == "i"
+
+
+def test_pole_or_zero_at_the_crossover():
+    """Rounding must not turn a pole at j wc into a plant with a huge gain."""
+    for w in np.arange(1, 100) / 10:
+        for L in (ct.tf([1], [1, 0, round(w * w, 4)]), ct.tf([1, 0, round(w * w, 4)], [1, 2, 1])):
+            for kind in ("PI", "PID", "PIDF"):
+                with pytest.raises(ValueError, match="L has a pole or a zero at j"):
+                    pidtune(L, kind, w)
+    s = ct.tf("s")
+    with pytest.raises(ValueError, match="L has a pole or a zero at j1;"):
+        pidtune((s + 2) / ((s + 1) * (s**2 + 1) * (s**2 + 0.2 * s + 1)), "PID", 1.0)
+
+
+@pytest.mark.parametrize("L, pole", [
+    (ct.tf([1], [1, 0, 4]) * ct.tf([1, 0, 4], [1, 4, 4]), "undamped pole at s = ±2j"),
+    (ct.ss([[0, 1, 0], [-4, 0, 0], [0, 0, -1]], [[0], [0], [1]], [[1, 0, 1]], [[0]]), "undamped pole at s = ±2j"),
+    (ct.tf([1, 0, 1], np.polymul(np.polymul([1, 0, 1], [1, 0, 1]), [1, 0, 9])), "undamped pole at s = ±1j"),
+    (ct.tf([1, 0, 4], np.polymul(np.polymul([1, 0, 4], [1, 0, 4]), [1, 0, 4])), "undamped pole at s = ±2j"),
+    (ct.tf([1, -3], [1, -2, -3]), "unstable pole at s = 3"),
+    (ct.tf([1, -2, 5], np.polymul([1, -2, 5], [1, 1])), "unstable pole at s = 1 ± 2j"),
+], ids=["notch", "hidden oscillator", "double", "triple", "unstable", "unstable pair"])
+def test_hidden_mode_that_is_not_stable(L, pole):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for wc in (0.5, 1.0, 1.5):
+            with pytest.raises(ValueError, match=f"L has a zero that cancels its {pole}"):
+                pidtune(L, "PI", wc)
+
+
+def test_slow_zeros_do_not_cancel_integral_action():
+    s = ct.tf("s")
+    for wc in (1e3, 1e4, 1e5):
+        assert quiet((s + 1)**3 / (s * (s + 10)**3), "PI", wc).stable
+    assert quiet(ct.tf([1, 1e-5], [1, 1, 0]), "PI", 1.0).stable
+
+
+def test_fixed_ratios_must_leave_the_integral_zero_below_the_filter():
+    s = ct.tf("s")
+    L = 1 / ((s + 1) * (0.1 * s + 1))
+    with pytest.raises(ValueError, match="integral_ratio \\* filter_ratio must be above 1"):
+        pidtune(L, "PIDF", 5.0, placement="fixed-ratios", integral_ratio=0.2)
+    for ratio in (0.4, 1.0, 10.0):
+        C = attempt(L, "PIDF", 5.0, placement="fixed-ratios", integral_ratio=ratio)
+        assert C is None or C.Kd >= 0
+    assert quiet(L, "PID", 5.0, placement="fixed-ratios", integral_ratio=0.2).Kd > 0
+
+
 def test_plant_that_cancels_integral_action():
     for L in (ct.tf([1, 0], [1, 2, 1]), ct.tf2ss(ct.tf([1, 0], [1, 2, 1])), ct.tf([1, 0], [1, 1, 0])):
         with pytest.raises(ValueError, match="cancels the controller's integral action"):
@@ -230,11 +303,26 @@ def test_loop_gain_must_end_below_one():
     with pytest.warns(UserWarning, match="a PID has a loop gain of 1 or more at high frequency.*so this is a PI"):
         C = pidtune(L, "PID", 2.0)
     assert C.kind == "pi" and C.check.high_frequency_gain < 1
+    # A finite gain above 1 is as bad, though this loop is stable with every margin above 45°.
+    with pytest.raises(ValueError, match="a PI has a loop gain of 1 or more at high frequency, so any extra delay"):
+        pidtune(ct.tf([2.4, 0.336, 1.32], [1, 1.46, 0.16]), "PI", 0.5, 45.0)
 
 
-def test_frequency_response_data_is_refused(motor):
-    with pytest.raises(ValueError, match="single-input"):
-        pidtune(ct.frd(motor, np.logspace(0, 3, 50)), "PI", 50.0)
+def test_advice_to_add_a_filter_only_where_there_is_none():
+    for kind, advice in [("PID", True), ("PIDF", False)]:
+        with pytest.raises(ValueError) as error:
+            pidtune(ct.tf([-1], [1]), kind, 1.0)
+        assert ("a PIDF's filter can prevent this" in str(error.value)) == advice
+
+
+def test_plants_that_cannot_be_tuned(motor):
+    data, two = ct.frd(motor, np.logspace(0, 3, 50)), ct.ss(-np.eye(2), np.eye(2), np.eye(2), np.zeros((2, 2)))
+    for L in (data, two):
+        with pytest.raises(ValueError, match="single-output transfer function or state-space model"):
+            pidtune(L, "PI", 50.0)
+    for zero in (ct.tf([0], [1]), ct.ss([[-1]], [[1]], [[0]], [[0]], remove_useless_states=False)):
+        with pytest.raises(ValueError, match="L is zero"):
+            pidtune(zero, "PI", 1.0)
 
 
 # --- the result -----------------------------------------------------------
@@ -264,7 +352,7 @@ def test_report_lists_other_crossovers():
 def test_result_is_a_pid_and_carries_its_sources(motor):
     C = pidtune(motor, "PIDF", 50)
     assert isinstance(C, TunedPID) and isinstance(C, PID)
-    assert (C.requested, C.wc, C.target_margin) == ("pidf", 50.0, 60.0)
+    assert (C.requested, C.wc, C.target_margin, C.placement) == ("pidf", 50.0, 60.0, "equal-zeros")
     assert C.stable and C.crossovers == ((pytest.approx(50), pytest.approx(60)),)
     assert [r.year for r in C.references] == [1984, 1942]
     assert repr(C).startswith("TunedPID(Kp=1.42") and len(repr(C)) < 130

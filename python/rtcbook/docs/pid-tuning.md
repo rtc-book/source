@@ -54,7 +54,7 @@ A PID covers −90° < θ < 90°, and a PIDF covers −71.6° < θ < 71.6°. (`e
 
 ### PID and PIDF with fixed ratios
 
-The same example of [1] names another choice: "the parameter Ti may be chosen so that ωcTi has a given value" (p. 649). With `placement="fixed-ratios"`, the integral zero is at wc/10, and the second zero supplies the rest of the phase. This was the rule of rtcbook 0.2.0. It covers −5.7° < θ < 65.9° for a PIDF. (`fixed_ratios()`)
+The same example of [1] names another choice: "the parameter Ti may be chosen so that ωcTi has a given value" (p. 649). With `placement="fixed-ratios"`, the integral zero is at wc/10, and the second zero supplies the rest of the phase. This was the rule of rtcbook 0.2.0. It covers −5.7° < θ < 65.9° for a PIDF. If you change the ratios, `integral_ratio * filter_ratio` must be above 1, or the derivative gain would be negative. (`fixed_ratios()`)
 
 ## Which type you get
 
@@ -70,8 +70,8 @@ The design equations hold at one frequency, so every design is checked over all 
 
 The result also reports these numbers, which don't decide whether a design is used:
 
-- **Ms**, the peak of |S| = |1/(1 + C·L)|. It is one over the smallest distance from the Nyquist curve to −1 [4, sec. 12.2]. Garpinger [5] gives 1.2 to 2.0 as the reasonable range. Ms = 2 guarantees that the gain can double and that the phase margin is at least 29°. Above 2, Python shows a warning.
-- **Mt**, the peak of |T| = |C·L/(1 + C·L)|.
+- **Ms**, the peak of |S| = |1/(1 + C·L)|. It is one over the smallest distance from the Nyquist curve to −1 [4, sec. 12.2]. Garpinger [5, pp. 33 and 64] gives 1.2 to 2.0 as the reasonable range for both Ms and Mt. Ms = 2 guarantees that the gain can double and that the phase margin is at least 29°. Above 2, Python shows a warning.
+- **Mt**, the peak of |T| = |C·L/(1 + C·L)|. If Mt is above 2 and Ms isn't, the report has a note.
 - **The gain limits**: how far the loop gain can rise or fall before the closed loop goes unstable.
 
 A design that needs more than 50° of lead gets a note in its report. Åström [6] gives "about 50°" as the phase advance that derivative action can provide.
@@ -80,14 +80,18 @@ A design that needs more than 50° of lead gets a note in its report. Åström [
 
 | Published result | Check |
 |---|---|
-| [3], p. 213: for 1/(s + 1)⁴ and a 60° margin, k = 0.71 and ki = 0.29 at 0.3 rad/s, and k = 0.96 and ki = 0.30 at 0.36 rad/s | the PI gains, within 0.01 |
+| [3], p. 213: for 1/(s + 1)⁴ and a 60° margin, k = 0.71 and ki = 0.29 at 0.3 rad/s, and k = 0.96, ki = 0.30 and a stability margin 1/Ms of 0.55 at 0.36 rad/s | the PI gains, within 0.01, and the stability margin |
 | [3], eq. 8.13: a PI is possible for tan(π/24) < wc < tan(π/6) on the same plant | the ends of the range |
 | [1], eqs. 10 to 12, for a point on the negative real axis | the PID gains |
 | [7], eqs. 11 and 13: the extended symmetrical optimum, for β = 4, 9 and 16 | the PI gains |
 | [4], exercise 12.18: \|S\| = \|T\| = 1/(2 sin(pm/2)) at the crossover | every design on 300 random plants |
 | [5]: the gain and phase margins that Ms guarantees | every design on 300 random plants |
 
-Two misprints in the draft [3] matter to anyone checking the code against it. The second form of ki in eq. 8.12 should be −ωgc sin(φ − φm)/r; the draft prints sin(φ + φm)/r. The first form is right. The stability margin 0.67 given for ωgc = 0.3 belongs to ωgc = 0.18; at 0.3 it is 0.60.
+Three misprints in the draft [3] matter to anyone checking the code against it:
+
+- The second form of ki in eq. 8.12 should be −ωgc sin(φ − φm)/r. The draft prints sin(φ + φm)/r. The first form is right.
+- The largest stability margin, at ωgc = 0.18, is 0.67. The draft gives 0.48.
+- The stability margin at ωgc = 0.3 is 0.60. The draft gives 0.67.
 
 ## How the two placements compare
 
@@ -104,6 +108,8 @@ The one case where the PI did better has Ms = 29.7, far above the limit of 2 whe
 
 - The plant must be continuous-time, with one input and one output. Replace a delay with a Padé approximation (`control.pade`).
 - You choose the crossover. The tuner doesn't look for a good one.
+- It refuses a plant with a pole on the imaginary axis (other than s = 0) or to its right that one of its own zeros cancels. No controller can make that loop stable.
+- Pass a state-space model as it is. Converting it with `control.tf` first can lose accuracy, above all for a plant with a low gain.
 - For a plant with a negative gain, tune −L and change the sign of the gains.
 
 MATLAB's `pidtune()` uses a different method, described in US patents 8,467,888 and 9,886,008. This package doesn't implement it, so its PID and PIDF gains differ from MATLAB's.

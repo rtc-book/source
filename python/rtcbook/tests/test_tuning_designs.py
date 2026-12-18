@@ -8,6 +8,7 @@ import pytest
 from rtcbook import parameters
 from rtcbook.tuning import REFERENCES, designs
 from rtcbook.tuning.designs import equal_zeros, fixed_ratios, integrator, phase_needed, pi
+from rtcbook.tuning.margins import check_loop
 
 FOUR_LAGS = ct.tf([1], [1, 4, 6, 4, 1])  # 1/(s + 1)^4
 
@@ -145,3 +146,18 @@ def test_references_are_complete():
         "Åström, K. J. & Hägglund, T. (1984). Automatic tuning of simple regulators with "
         "specifications on phase and amplitude margins. Automatica 20(5), 645-651. "
         "https://doi.org/10.1016/0005-1098(84)90014-1")
+
+
+def test_stability_margins_of_the_2004_draft():
+    """The draft's page 213 gives a stability margin 1/Ms of 0.55 at 0.36 rad/s.
+    The 0.67 it gives at 0.3 rad/s is the largest one, near 0.18 rad/s."""
+    L = ct.tf([1], [1, 4, 6, 4, 1])
+
+    def margin(wc):
+        P = complex(np.squeeze(L(1j * wc)))
+        return 1 / check_loop(pi(P, wc, phase_needed(P, 60.0)), L, wc).Ms
+
+    assert margin(0.36) == pytest.approx(0.55, abs=0.005)
+    assert margin(0.18) == pytest.approx(0.67, abs=0.005)
+    assert max(margin(wc) for wc in np.arange(0.14, 0.5, 0.01)) == pytest.approx(0.67, abs=0.005)
+    assert margin(0.30) == pytest.approx(0.60, abs=0.005)

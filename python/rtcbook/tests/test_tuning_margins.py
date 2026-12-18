@@ -8,7 +8,7 @@ from plants import CASES, PLANTS
 
 from rtcbook.tuning.controllers import PID
 from rtcbook.tuning.designs import equal_zeros, integrator, phase_needed, pi
-from rtcbook.tuning.margins import as_tf, check_loop
+from rtcbook.tuning.margins import as_tf, cancelled_pole, check_loop
 
 
 def design(L, wc, kind="pidf", pm=60.0):
@@ -74,6 +74,9 @@ def test_infinite_frequency_counts():
     check = check_loop(design(L, 1.0, "pid"), L, 1.0)
     assert check.gain_up == pytest.approx(1.12, abs=0.01)
     assert check.Ms == pytest.approx(9.1, abs=0.1)
+    # Both peaks are the limits at infinite frequency, which no grid reaches.
+    assert check.Ms == pytest.approx(check.gain_up / (check.gain_up - 1), rel=1e-10)
+    assert check.Mt == pytest.approx(1 / (check.gain_up - 1), rel=1e-10)
 
 
 def test_improper_loop():
@@ -90,6 +93,42 @@ def test_narrow_resonance_is_found():
     check = check_loop(C, L, 0.005)
     assert check.Ms == pytest.approx(np.max(np.abs(1 / (1 + near))), rel=1e-6)
     assert check.Ms > 1.5
+
+
+def test_neighboring_resonances_are_both_found():
+    """Two peaks 1e-5 wide, between two points of the overall grid."""
+    def resonance(w0):
+        return ct.tf([w0**2], [1, 2e-5 * w0, w0**2])
+    L = ct.tf([1], [1, 0]) * (resonance(37.0) + 0.3 * resonance(37.3))
+    C = PID(0.0005, 1e-6, 0.0, 0.0, "pi")
+    near = (C.tf * L)(1j * 37.0 * (1 + np.linspace(-1e-3, 1e-3, 400001)))
+    assert check_loop(C, L, 0.005).Ms == pytest.approx(np.max(np.abs(1 / (1 + near))), rel=1e-5)
+
+
+def test_an_undamped_closed_loop_pole_is_not_stable():
+    """A notch on an undamped resonance leaves it in the closed loop."""
+    for w0, wc in [(2.0, 0.5), (2.0, 1.0), (2.0, 1.5), (3.0, 1.0), (3.0, 1.5)]:
+        L = ct.tf([1], [1, 0, w0**2]) * ct.tf([1, 0, w0**2], [1, 2 * w0, w0**2])
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert not check_loop(PID(1.0, 1.0, 0.0, 0.0, "pi"), L, wc).stable
+            assert cancelled_pole(L) == pytest.approx(1j * w0) or cancelled_pole(L) == pytest.approx(-1j * w0)
+
+
+def test_light_damping_is_still_stable():
+    L = ct.tf([1], [1, 2e-6, 1]) * ct.tf([1], [1, 1])
+    assert check_loop(PID(0.0, 1e-7, 0.0, 0.0, "i"), L, 1e-7).stable
+    assert cancelled_pole(L) is None
+
+
+def test_a_crossover_that_only_touches_is_listed():
+    """|L| has its peak, 1, at the crossover, so rounding decides whether the
+    crossover is found."""
+    L, wc = ct.tf([1], [1, 0.4, 1]), 0.905716472735214
+    C = integrator(complex(np.squeeze(L(1j * wc))), wc, -100.0)
+    check = check_loop(C, L, wc)
+    assert check.phase_margin_frequency == pytest.approx(wc)
+    assert check.phase_margin == pytest.approx(26.38, abs=0.01)
 
 
 def test_crossovers_are_listed_in_order():
@@ -125,6 +164,50 @@ def test_state_space_conversion_leaves_no_false_zeros(name):
     assert len(num) == len(num0) and len(den) == len(den0)
     C = design(L, wc, "pid")
     assert check_loop(C, clean, wc).high_frequency_gain == pytest.approx(check_loop(C, L, wc).high_frequency_gain)
+
+
+def mixed(S, seed):
+    """The same plant with its states mixed at random."""
+    n = S.nstates
+    R = np.random.default_rng(seed).normal(size=(n, n))
+    return ct.ss(np.linalg.solve(R, S.A @ R), np.linalg.solve(R, S.B), S.C @ R, S.D)
+
+
+@pytest.mark.parametrize("gain", [1.0, 1e-2, 1e-4, 1e-8])
+@pytest.mark.parametrize("seed", [3, 4])
+def test_low_gain_state_space_plants(gain, seed):
+    den = np.poly([-1.0, -30.0, -1e3, -3e3])
+    L = ct.tf([gain * den[-1]], den)
+    G = as_tf(mixed(ct.tf2ss(L), seed), 2.0)
+    assert len(ct.tfdata(G)[0][0][0]) == 1  # no false zeros
+    C = design(L, 2.0, "pid")
+    assert check_loop(C, G, 2.0).gain_up == pytest.approx(check_loop(C, L, 2.0).gain_up, rel=1e-4)
+
+
+@pytest.mark.filterwarnings("ignore:Setting the shape:DeprecationWarning")  # python-control, with NumPy 2.5
+def test_state_space_zeros_and_feedthrough():
+    for num, den in [([1, 2, 5], [1, 3, 3, 1]), ([2, -3, 1], [1, 4, 6]), ([1, 0.1, 25], [1, 1, 10, 0]), ([3], [1])]:
+        L = ct.tf(num, den)
+        G = as_tf(ct.tf2ss(L), 1.0)
+        w = np.logspace(-2, 2, 50)
+        assert G(1j * w) == pytest.approx(L(1j * w), rel=1e-9)
+        assert len(ct.tfdata(G)[0][0][0]) == len(num)
+
+
+def test_state_space_keeps_hidden_modes():
+    unseen = ct.ss([[2, 0], [0, -1]], [[0], [1]], [[1, 1]], [[0]])  # the input can't reach the pole at 2
+    assert cancelled_pole(as_tf(unseen, 1.0)) == pytest.approx(2)
+
+
+def test_state_space_model_lost_in_rounding_errors_is_refused():
+    """Six slow poles seen from 1000 rad/s: the terms of the response cancel
+    to less than their rounding errors."""
+    p = -np.array([0.1, 0.13, 0.2, 0.3, 0.5, 0.8])
+    residue = [1 / np.prod(np.delete(pole - p, i)) for i, pole in enumerate(p)]
+    L = ct.ss(np.diag(p), np.ones((6, 1)), [residue], [[0]])
+    with pytest.raises(ValueError, match="can't be converted to a transfer function accurately"):
+        as_tf(L, 1000.0)
+    assert as_tf(L, 0.1)(0) == pytest.approx(1 / np.prod(-p))
 
 
 def test_no_warnings_leak():

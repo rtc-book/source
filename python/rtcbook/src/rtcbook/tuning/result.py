@@ -21,6 +21,8 @@ class TunedPID(PID):
         The kind asked for. ``kind`` is the one returned.
     wc, target_margin : float
         The crossover (rad/s) and phase margin (degrees) asked for.
+    placement : str
+        The placement asked for. Only a PID or PIDF uses it.
     phase_needed : float
         The phase in degrees that the controller must add at ``wc``.
     check : LoopCheck
@@ -36,6 +38,7 @@ class TunedPID(PID):
     requested: str
     wc: float
     target_margin: float
+    placement: str
     phase_needed: float
     check: LoopCheck
     method: str

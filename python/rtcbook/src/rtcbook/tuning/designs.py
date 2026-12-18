@@ -132,9 +132,13 @@ def fixed_ratios(P: complex, wc: float, theta: float, filter_ratio: float | None
 
     One zero can only move the phase by 90 degrees, so this method covers a
     narrower range than :func:`equal_zeros`: -5.7 to 65.9 degrees with the
-    default ratios. Below that range the second zero would lie above the
-    filter pole and the derivative gain would be negative.
+    default ratios. Both zeros must lie below the filter pole, or the
+    derivative gain would be negative. For the second zero that sets the lower
+    end of the range; for the integral zero it means
+    ``integral_ratio * filter_ratio > 1``.
     """
+    if filter_ratio is not None and integral_ratio * filter_ratio <= 1.0:
+        raise ValueError("integral_ratio * filter_ratio must be above 1, to put the integral zero below the filter pole")
     Tf = 0.0 if filter_ratio is None else 1.0 / (filter_ratio * wc)
     lag = degrees(atan(wc * Tf))
     lead = theta + 90.0 - degrees(atan(integral_ratio)) + lag  # from the second zero

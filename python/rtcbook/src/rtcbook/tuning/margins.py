@@ -7,8 +7,9 @@ far the gain can change, and the peaks of the two sensitivity functions.
 ``Ms``, the peak of ``|S| = |1/(1 + L)|``, is one over the smallest distance
 from the Nyquist curve to -1 (Åström & Murray (2021), section 12.2). It bounds
 both classical margins: the gain can rise by at least ``Ms/(Ms - 1)``, and the
-phase margin is at least ``2 asin(1/(2 Ms))``. Garpinger (2015) calls 1.2 to
-2.0 the range of reasonable values, which is why the tuner warns above 2.
+phase margin is at least ``2 asin(1/(2 Ms))``. Garpinger (2015, pp. 33 and 64)
+gives 1.2 to 2.0 as the range of reasonable values for Ms and for Mt, the peak
+of ``|T| = |L/(1 + L)|``. That is why the tuner warns when Ms is above 2.
 """
 
 from __future__ import annotations
@@ -18,11 +19,14 @@ from dataclasses import dataclass
 
 import control as ct
 import numpy as np
+from scipy.linalg import eigvals, matrix_balance
 from scipy.optimize import minimize_scalar
 
 from .controllers import PID
 
-__all__ = ["LoopCheck", "as_tf", "check_loop"]
+__all__ = ["LoopCheck", "as_tf", "cancelled_pole", "check_loop", "vanishes"]
+
+_UNDAMPED = 1e-9  # a pole with less damping than this counts as undamped
 
 
 @dataclass(frozen=True)
@@ -63,15 +67,36 @@ class LoopCheck:
 def as_tf(L, wc: float) -> ct.TransferFunction:
     """``L`` as a transfer function without false zeros.
 
-    Converting a state-space model leaves rounding errors where the
-    numerator's leading coefficients should be zero. Near the plant's fastest
-    pole they are negligible, but they change the loop at high frequency.
+    A transfer function that was converted from a state-space model can have
+    rounding errors where the numerator's leading coefficients should be zero.
+    Near the plant's fastest pole they are negligible, but they change the loop
+    at high frequency, so they are dropped here.
     """
-    num, den = _coefficients(ct.tf(L))
+    num, den = _coefficients(_from_state_space(L, wc) if isinstance(L, ct.StateSpace) else L)
+    if not len(num):
+        raise ValueError("L is zero")
     w = max(wc, np.max(np.abs(np.roots(den)), initial=0.0))
     size = np.abs(num) * w ** np.arange(len(num) - 1.0, -1.0, -1.0)
     first = np.argmax(size > 1e-12 * np.max(size))
     return ct.tf(num[first:], den)
+
+
+def vanishes(c: np.ndarray, s: complex, tolerance: float = 1e-10) -> bool:
+    """Whether the polynomial ``c`` is zero at ``s``, but for rounding: its
+    terms cancel to less than ``tolerance`` of their size."""
+    return bool(abs(np.polyval(c, s)) <= tolerance * np.polyval(np.abs(c), abs(s)))
+
+
+def cancelled_pole(P: ct.TransferFunction) -> complex | None:
+    """A pole of ``P`` on the imaginary axis or to its right that a zero of
+    ``P`` cancels. It stays a pole of the closed loop with any controller."""
+    num, den = _coefficients(P)
+    # The zeros are tried too: a repeated pole is computed less accurately
+    # than the single zero that cancels one of its copies.
+    for p in np.concatenate([np.roots(den), np.roots(num)]):
+        if p.real >= -1e-6 * abs(p) and vanishes(num, p, 1e-9) and vanishes(den, p, 1e-9):
+            return complex(p)
+    return None
 
 
 def check_loop(C: PID, P: ct.TransferFunction, wc: float) -> LoopCheck:
@@ -88,10 +113,15 @@ def check_loop(C: PID, P: ct.TransferFunction, wc: float) -> LoopCheck:
         return LoopCheck(False, (), np.nan, np.nan, np.inf, np.inf, np.inf)
 
     poles = np.roots(total)
-    stable = len(total) == len(den) and bool(np.all(poles.real < 0))
+    stable = len(total) == len(den) and bool(np.all(poles.real < -_UNDAMPED * np.abs(poles)))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # python-control's remarks on numerical accuracy
         gm, pm, _, _, w_pm, _ = ct.stability_margins(ct.tf(num, den), returnall=True)
+        at_wc = np.polyval(num, 1j) / np.polyval(den, 1j)
+    crossovers = [(float(f * wc), float(m)) for f, m in zip(w_pm, pm)]
+    # Where |L| touches 1 without crossing it, rounding can hide the crossover.
+    if abs(abs(at_wc) - 1) < 1e-9 and not any(abs(f - 1) < 1e-6 for f in w_pm):
+        crossovers.append((float(wc), float(np.angle(-at_wc, deg=True))))
     limits = [g for g in gm if np.isfinite(g)]
     if at_infinity < 0:
         limits.append(-1.0 / at_infinity)
@@ -102,7 +132,7 @@ def check_loop(C: PID, P: ct.TransferFunction, wc: float) -> LoopCheck:
 
     return LoopCheck(
         stable=stable,
-        crossovers=tuple((float(f * wc), float(m)) for f, m in sorted(zip(w_pm, pm))),
+        crossovers=tuple(sorted(crossovers)),
         gain_up=float(min((g for g in limits if g > 1), default=np.inf)),
         gain_down=float(max((g for g in limits if g < 1), default=0.0)),
         Ms=float(peak(den, _size(1.0, 1 + at_infinity))),
@@ -118,6 +148,54 @@ def _size(a: float, b: float) -> float:
 def _coefficients(G: ct.TransferFunction) -> tuple[np.ndarray, np.ndarray]:
     num, den = ct.tfdata(G)
     return tuple(np.trim_zeros(np.atleast_1d(np.asarray(c[0][0], dtype=float)), "f") for c in (num, den))
+
+
+def _from_state_space(L: ct.StateSpace, wc: float) -> ct.TransferFunction:
+    """The transfer function of a state-space model, with its hidden modes.
+
+    The usual conversion subtracts two characteristic polynomials, which loses
+    a low-gain plant in the rounding errors, or it drops the modes that the
+    input can't reach or the output can't see. This one finds the poles and
+    zeros, and then uses the fewest zeros that reproduce the model's own
+    frequency response: rounding turns zeros at infinity into large false ones.
+    """
+    A, B, C, D = (np.asarray(m, dtype=float) for m in (L.A, L.B, L.C, L.D))
+    n = len(A)
+    if n == 0:
+        return ct.tf(D[0, 0], 1)
+    # Scale the states, and time by the fastest pole, so that A is about 1.
+    A, (scale, _) = matrix_balance(A, permute=False, separate=True)
+    w = max(wc, np.max(np.abs(np.linalg.eigvals(A))))
+    A, B, C = A / w, B / scale[:, None] / w, C * scale
+
+    s = 1.01j * np.logspace(np.log10(wc / w) - 2, 2, 101)
+    resolvent = np.linalg.inv(s[:, None, None] * np.eye(n) - A)
+    exact = (C @ resolvent @ B + D)[:, 0, 0]
+    noise = 1e-13 * (np.abs(C) @ np.abs(resolvent) @ np.abs(B) + np.abs(D))[:, 0, 0]
+    if not np.any(exact):
+        return ct.tf(0, 1)
+    # How well the two must agree. Near the crossover, rounding is no excuse.
+    tolerance = 1e-5 * np.abs(exact) + noise
+    near = np.abs(np.log10(np.abs(s) * w / wc)) < 1
+    tolerance[near] = np.minimum(tolerance, 1e-3 * np.abs(exact))[near]
+
+    # The zeros are where [A - sI, B; C, D] is singular.
+    b, c = np.linalg.norm(B) or 1.0, np.linalg.norm(C) or 1.0
+    pencil = np.block([[A, B / b], [C / c, D / (b * c)]])
+    with np.errstate(all="ignore"):
+        zeros = np.divide(*eigvals(pencil, np.diag([1.0] * n + [0.0]), homogeneous_eigvals=True))
+    zeros = zeros[np.isfinite(zeros)]
+    zeros = zeros[np.argsort(np.abs(zeros))]
+    den = np.real(np.poly(np.linalg.eigvals(A)))
+    best = np.argmin(noise / np.maximum(np.abs(exact), noise))
+    for m in range(min(len(zeros), n) + 1):
+        num = np.atleast_1d(np.real(np.poly(zeros[:m])))
+        shape = np.polyval(num, s) / np.polyval(den, s)
+        gain = np.real(exact[best] / shape[best])
+        if np.all(np.abs(gain * shape - exact) <= tolerance):
+            return ct.tf(gain * num * w ** (n - np.arange(m, -1.0, -1.0)), den * w ** np.arange(n + 1.0))
+    raise ValueError("this state-space model can't be converted to a transfer function accurately; "
+                     "give L as a transfer function")
 
 
 def _loop(C: PID, P: ct.TransferFunction) -> tuple[np.ndarray, np.ndarray]:
@@ -155,11 +233,14 @@ def _frequencies(num, den, poles) -> np.ndarray:
 
 def _peak(f, w: np.ndarray) -> float:
     """The largest value of ``f`` near the grid ``w``."""
-    y = f(w)
-    best = float(np.max(y))
-    inner = np.flatnonzero((y[1:-1] >= y[:-2]) & (y[1:-1] >= y[2:]) & (y[1:-1] > 0.9 * best)) + 1
-    for i in inner:
-        found = minimize_scalar(lambda x: -f(x), bounds=(w[i - 1], w[i + 1]), method="bounded",
-                                options={"xatol": 1e-9 * w[i]})
-        best = max(best, -float(found.fun))
-    return best
+    with np.errstate(all="ignore"):
+        y = f(w)
+        if not np.all(np.isfinite(y)):
+            return np.inf  # a closed-loop pole on the imaginary axis
+        best = float(np.max(y))
+        inner = np.flatnonzero((y[1:-1] >= y[:-2]) & (y[1:-1] >= y[2:]) & (y[1:-1] > 0.9 * best)) + 1
+        for i in inner:
+            found = minimize_scalar(lambda x: -f(x), bounds=(w[i - 1], w[i + 1]), method="bounded",
+                                    options={"xatol": 1e-9 * w[i]})
+            best = max(best, -float(found.fun))
+    return best if np.isfinite(best) else np.inf
