@@ -27,7 +27,7 @@ def test_pidf_crosses_over_at_wc_with_the_margin(position_loop, pm):
 
 
 def test_pidf_places_the_integral_zero_and_filter_pole_by_ratio(position_loop):
-    C = pidtune(position_loop, "PIDF", 50.0, integral_ratio=20.0, filter_ratio=2.7)
+    C = pidtune(position_loop, "PIDF", 50.0, placement="fixed-ratios", integral_ratio=20.0, filter_ratio=2.7)
     zeros = np.sort(np.real(ct.zeros(C.tf)))
     poles = np.sort(np.real(ct.poles(C.tf)))
     assert np.min(np.abs(zeros + 50.0 / 20.0)) < 1e-9
@@ -71,15 +71,16 @@ def test_pid_without_filter(position_loop):
 
 
 def test_impossible_margin_is_an_error(position_loop):
-    with pytest.raises(ValueError, match="derivative zero"):
+    with pytest.raises(ValueError, match="a PIDF can add 56.3° at most"):
         pidtune(position_loop, "PIDF", 50.0, 89.0, filter_ratio=1.5)
-    with pytest.raises(ValueError, match="PI controller"):
+    with pytest.raises(ValueError, match="PI controller.*Ask for a PIDF"):
         pidtune(position_loop, "PI", 50.0)  # a double integrator-like plant
 
 
 @pytest.mark.parametrize("bad", [{"kind": "lead"}, {"kind": None}, {"pm": 0.0}, {"pm": 95.0},
                                  {"wc": np.nan}, {"wc": np.inf}, {"wc": -1.0},
-                                 {"integral_ratio": 0.0}, {"filter_ratio": 0.0}, {"filter_ratio": -3.0}])
+                                 {"placement": "fixed-ratios", "integral_ratio": 0.0}, {"placement": "best"},
+                                 {"filter_ratio": 0.0}, {"filter_ratio": -3.0}])
 def test_bad_arguments(position_loop, bad):
     kw = {"kind": "PIDF", "wc": 50.0} | bad
     with pytest.raises(ValueError):
@@ -109,7 +110,6 @@ def test_state_space_loop(position_loop):
     assert margins(C, position_loop)[1] == pytest.approx(60.0, abs=1e-6)
 
 
-@pytest.mark.filterwarnings("ignore::RuntimeWarning")
 @pytest.mark.parametrize("L", [ct.tf([1, 0, 100], [1, 3, 2, 5]), ct.tf([1], [1, 0, 100])])
 def test_pole_or_zero_at_jwc(L):
     with pytest.raises(ValueError, match="pole or a zero"):

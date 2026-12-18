@@ -1,0 +1,282 @@
+"""pidtune as a whole: which type it returns, what it promises, what it says."""
+import doctest
+import warnings
+
+import control as ct
+import numpy as np
+import pytest
+from plants import CASES, PLANTS
+
+import rtcbook
+from rtcbook import PID, parameters, pidtune
+from rtcbook.tuning import TunedPID, tune
+
+
+def quiet(*args, **kwargs):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        return pidtune(*args, **kwargs)
+
+
+def attempt(*args, **kwargs):
+    try:
+        return quiet(*args, **kwargs)
+    except ValueError:
+        return None
+
+
+@pytest.fixture
+def motor():
+    p = parameters("T1a", examples=True)
+    return ct.tf([p.Ka * p.Km], [p.J, p.B, 0])
+
+
+# --- which type comes back ------------------------------------------------
+
+@pytest.mark.parametrize("kind, simpler", [
+    ("PIDF", {("lag1", 1.0): "pi", ("lag4", 0.2): "pi", ("lag8", 0.1): "pi", ("nmp2", 0.1): "i"}),
+    ("PID", {("nmp2", 0.1): "i"}),
+])
+def test_types_returned_for_the_16_plants(kind, simpler):
+    refused = {("reson", 0.5), ("osc", 0.3), ("osc", 2.0)}
+    for name, L, wc in CASES:
+        C = attempt(L, kind, wc)
+        expect = None if (name, wc) in refused else simpler.get((name, wc), kind.lower())
+        assert (C and C.kind) == expect, (name, wc)
+
+
+def test_pi_request_never_becomes_a_pid(motor):
+    for name, L, wc in CASES:
+        C = attempt(L, "PI", wc)
+        assert C is None or C.kind in ("pi", "i"), (name, wc)
+
+
+def test_integrator_has_more_margin_than_asked():
+    C = quiet(PLANTS["nmp2"][0], "PIDF", 0.1)
+    assert C.kind == "i" and C.phase_margin == pytest.approx(61.6, abs=0.05)
+    assert any("above the 60° asked for" in note for note in C.notes)
+
+
+# --- what every design promises -------------------------------------------
+
+def random_plant(rng):
+    """A proper plant with one to five poles: lags, integrators, unstable
+    poles and resonances, and zeros in either half plane."""
+    poles, zeros = [], []
+    for _ in range(rng.integers(1, 4)):
+        what = rng.choice(["lag", "lag", "integrator", "unstable", "resonance"])
+        w = 10 ** rng.uniform(-1, 1)
+        if what == "resonance":
+            z = 10 ** rng.uniform(-2, 0)
+            poles += [complex(-z * w, w * np.sqrt(1 - z * z)), complex(-z * w, -w * np.sqrt(1 - z * z))]
+        else:
+            poles.append({"lag": -w, "integrator": 0.0, "unstable": w}[what])
+    if poles.count(0.0) > 2:
+        poles = [p for p in poles if p != 0.0] + [0.0, 0.0]
+    for _ in range(rng.integers(0, len(poles))):
+        zeros.append(10 ** rng.uniform(-1, 1.5) * rng.choice([-1, -1, 1]))
+    num = np.real(np.poly(zeros)) if zeros else np.array([1.0])
+    if num[-1] < 0:
+        num = -num
+    return ct.tf(10 ** rng.uniform(-1, 1) * np.atleast_1d(num), np.real(np.poly(poles)))
+
+
+@pytest.mark.parametrize("kind", ["PI", "PID", "PIDF"])
+@pytest.mark.parametrize("placement", ["equal-zeros", "fixed-ratios"])
+def test_promises_on_random_plants(kind, placement):
+    """Checked without the tuner's own analysis: poles from a feedback
+    connection, and crossovers from a dense frequency grid."""
+    rng = np.random.default_rng(1083)
+    designs = 0
+    for _ in range(300):
+        L, wc, pm = random_plant(rng), 10 ** rng.uniform(-1.5, 1.5), rng.uniform(30, 75)
+        C = attempt(L, kind, wc, pm, placement=placement)
+        if C is None:
+            continue
+        designs += 1
+        loop = C.tf * L
+        at_wc = complex(np.squeeze(loop(1j * wc)))
+        assert abs(at_wc) == pytest.approx(1, rel=1e-6)
+        margin = np.degrees(np.angle(-at_wc))
+        if C.kind == "i":
+            assert margin >= pm - 1e-6
+        else:
+            assert margin == pytest.approx(pm, abs=1e-5)
+            # Feedback Systems, exercise 12.18
+            assert abs(1 / (1 + at_wc)) == pytest.approx(1 / (2 * np.sin(np.radians(pm) / 2)), rel=1e-5)
+        assert np.all(ct.poles(ct.feedback(loop, 1)).real < 0)
+        w = wc * np.logspace(-4, 4, 40001)
+        h = loop(1j * w)
+        for i in np.flatnonzero(np.diff(np.sign(np.abs(h) - 1))):
+            assert abs(np.degrees(np.angle(-h[i]))) > pm - 1.0
+        assert abs(h[-1]) < 1
+        # Garpinger (2015), p. 2 of paper I: what Ms guarantees
+        assert C.gain_up == np.inf or C.gain_up * (C.Ms - 1) >= C.Ms * (1 - 1e-6)
+        assert abs(C.phase_margin) >= 2 * np.degrees(np.arcsin(1 / (2 * C.Ms))) - 1e-6
+    assert designs >= 60
+
+
+def load_error(C, L):
+    """The integrated absolute error after a unit load step."""
+    G = ct.feedback(L, C.tf)
+    slowest = np.min(np.abs(ct.poles(G).real))
+    t = np.linspace(0, 12 / slowest, 20001)
+    return np.trapezoid(np.abs(ct.step_response(G, t).outputs), t)
+
+
+def test_pidf_rejects_loads_at_least_as_well_as_a_pi():
+    compared = 0
+    for name, L, wc in CASES:
+        F, I = attempt(L, "PIDF", wc), attempt(L, "PI", wc)
+        if F and I and (F.kind, I.kind) == ("pidf", "pi") and F.Ms <= 2:
+            compared += 1
+            assert load_error(F, L) <= 1.005 * load_error(I, L), (name, wc)
+    assert compared >= 15
+
+
+@pytest.mark.parametrize("scale", [1e-4, 1e5])
+def test_frequency_scale(scale):
+    slow = quiet(PLANTS["fourpole"][0], "PIDF", 1.0)
+    num, den = (np.atleast_1d(c[0][0]) for c in ct.tfdata(PLANTS["fourpole"][0]))
+    L = ct.tf(num, den / scale ** np.arange(len(den))[::-1])
+    C = quiet(L, "PIDF", scale)
+    assert (C.Kp, C.Ki, C.Kd, C.Tf) == pytest.approx((slow.Kp, slow.Ki * scale, slow.Kd / scale, slow.Tf / scale))
+
+
+@pytest.mark.parametrize("kind", ["PI", "PID", "PIDF"])
+def test_state_space_gives_the_same_design(kind):
+    for name, L, wc in CASES:
+        a, b = attempt(L, kind, wc), attempt(ct.tf2ss(L), kind, wc)
+        assert (a and a.kind) == (b and b.kind), (name, wc)
+        if a:
+            assert (b.Kp, b.Ki, b.Kd, b.Tf) == pytest.approx((a.Kp, a.Ki, a.Kd, a.Tf), rel=1e-5, abs=1e-12)
+            assert b.Ms == pytest.approx(a.Ms, rel=1e-5)
+
+
+# --- warnings and notes ---------------------------------------------------
+
+def test_the_books_designs_raise_no_warning(motor):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for wc, pm in [(50.0, 60.0), (2 * np.pi * 10, 60.0), (40.0, 60.0), (50.0, 64.5)]:
+            C = pidtune(motor, "PIDF", wc, pm)
+            assert C.kind == "pidf" and C.Ms < 1.3
+            assert len(C.notes) == 1 and "Åström (2002)" in C.notes[0]
+
+
+def test_simpler_type_warns():
+    with pytest.warns(UserWarning, match="a PIDF can't lag by more than 71.6°, so this is a PI") as record:
+        C = pidtune(PLANTS["lag1"][0], "PIDF", 1.0)
+    assert len(record) == 1 and record[0].filename == __file__
+    assert C.kind == "pi" and C.requested == "pidf" and str(C).startswith("PI: ")
+    assert "Asked for a PIDF, got a PI" in C.report()
+
+
+def test_high_ms_warns():
+    with pytest.warns(UserWarning, match=r"Ms is 2\.\d\d.*Garpinger \(2015\)") as record:
+        C = pidtune(PLANTS["lag8"][0], "PIDF", 0.2)
+    assert len(record) == 1 and C.Ms > 2 and C.kind == "pidf"
+
+
+def test_note_when_a_pi_would_do(motor):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        C = pidtune(PLANTS["intlag"][0], "PIDF", 20.0)
+    assert [n for n in C.notes if n.startswith("a PI would also meet the margin")]
+    assert not [n for n in pidtune(motor, "PIDF", 50.0).notes if "PI would" in n]
+
+
+def test_note_is_true_about_noise():
+    """The PIDF's gain at high frequency is never below the PI's."""
+    for name, L, wc in CASES:
+        F, I = attempt(L, "PIDF", wc), attempt(L, "PI", wc)
+        if F and I and (F.kind, I.kind) == ("pidf", "pi"):
+            assert F.Kp + F.Kd / F.Tf >= I.Kp, (name, wc)
+
+
+# --- errors ---------------------------------------------------------------
+
+def test_errors_explain_themselves(motor):
+    with pytest.raises(ValueError, match="wc, the crossover frequency in rad/s, is required"):
+        pidtune(motor, "PIDF")
+    with pytest.raises(ValueError, match="integral_ratio applies only to"):
+        pidtune(motor, "PIDF", 50.0, integral_ratio=10.0)
+    with pytest.raises(ValueError, match="a PIDF can add 71.6° at most"):
+        pidtune(PLANTS["osc"][0], "PIDF", 2.0)
+    with pytest.raises(ValueError, match="an integrator gives an unstable closed loop"):
+        pidtune(PLANTS["reson"][0], "PIDF", 0.5)
+    with pytest.raises(ValueError, match=r"an integrator has only a 11.2° margin at its other crossover"):
+        pidtune(PLANTS["osc"][0], "PIDF", 0.3)
+
+
+def test_plant_that_cancels_integral_action():
+    for L in (ct.tf([1, 0], [1, 2, 1]), ct.tf2ss(ct.tf([1, 0], [1, 2, 1])), ct.tf([1, 0], [1, 1, 0])):
+        with pytest.raises(ValueError, match="cancels the controller's integral action"):
+            pidtune(L, "PI", 0.5)
+
+
+def test_negative_gain_is_pointed_out(motor):
+    with pytest.raises(ValueError, match="tune -L and negate the gains"):
+        pidtune(-motor, "PIDF", 50.0)
+    with pytest.raises(ValueError) as error:
+        pidtune(PLANTS["osc"][0], "PIDF", 2.0)
+    assert "negate" not in str(error.value)
+
+
+def test_loop_gain_must_end_below_one():
+    """On a plant with direct feedthrough, an unfiltered PID's loop gain grows
+    without limit. The tuner falls back to a PI there."""
+    L = ct.tf([0.1, 1], [1, 1])
+    with pytest.warns(UserWarning, match="a PID has a loop gain of 1 or more at high frequency.*so this is a PI"):
+        C = pidtune(L, "PID", 2.0)
+    assert C.kind == "pi" and C.check.high_frequency_gain < 1
+
+
+def test_frequency_response_data_is_refused(motor):
+    with pytest.raises(ValueError, match="single-input"):
+        pidtune(ct.frd(motor, np.logspace(0, 3, 50)), "PI", 50.0)
+
+
+# --- the result -----------------------------------------------------------
+
+def test_report(motor):
+    C = pidtune(motor, "PIDF", 50)
+    assert C.report() == """\
+Asked for a PIDF, got a PIDF: the controller must add 59.4° at 50 rad/s.
+Crossover 50 rad/s, phase margin 60.0°, Ms 1.25, Mt 1.19, stable
+The loop goes unstable if its gain falls by a factor of 22.2.
+Note: Åström (2002) gives about 50° as the most lead to expect from derivative action, \
+and this needs 59.4°; watch the measurement noise
+Method: two equal zeros (Ti = 4 Td), filter pole at 3 wc
+Sources: Åström & Hägglund (1984), eqs. 9-12; Ziegler & Nichols (1942)"""
+
+
+def test_report_lists_other_crossovers():
+    L = ct.tf([1, 0.1, 25], [1, 1]) * ct.tf([1], [1, 0.4, 100]) * ct.tf([8], [1, 0])
+    for wc in (0.2, 0.5, 1.0, 2.0):
+        C = attempt(L, "PI", wc, 45)
+        if C and len(C.crossovers) > 1:
+            assert "Other crossovers: " in C.report()
+            return
+    pytest.fail("no design with several crossovers; pick another plant")
+
+
+def test_result_is_a_pid_and_carries_its_sources(motor):
+    C = pidtune(motor, "PIDF", 50)
+    assert isinstance(C, TunedPID) and isinstance(C, PID)
+    assert (C.requested, C.wc, C.target_margin) == ("pidf", 50.0, 60.0)
+    assert C.stable and C.crossovers == ((pytest.approx(50), pytest.approx(60)),)
+    assert [r.year for r in C.references] == [1984, 1942]
+    assert repr(C).startswith("TunedPID(Kp=1.42") and len(repr(C)) < 130
+
+
+def test_020_design_is_still_available(motor):
+    C = pidtune(motor, "PIDF", 50, placement="fixed-ratios")
+    assert str(C) == "PIDF: Kp = 1.42781, Ki = 3.84495, Kd = 0.127371, Tf = 0.00666667"
+    assert C.method == "integral zero at wc/10, filter pole at 3 wc"
+
+
+def test_docstring_example():
+    result = doctest.testmod(tune)
+    assert result.failed == 0 and result.attempted > 0
+    assert rtcbook.__version__ == "0.3.0"

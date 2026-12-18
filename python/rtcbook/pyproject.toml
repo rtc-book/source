@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "rtcbook"
-version = "0.2.0"
+version = "0.3.0"
 description = "Python helpers for An Introduction to Real-Time Computing for Mechanical Engineers (rtcbook.org)"
 readme = "README.md"
 license = "MIT"
