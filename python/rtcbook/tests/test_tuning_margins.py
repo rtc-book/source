@@ -194,6 +194,14 @@ def test_state_space_zeros_and_feedthrough():
         assert len(ct.tfdata(G)[0][0][0]) == len(num)
 
 
+def test_state_space_keeps_a_zero_far_above_the_crossover():
+    """It barely changes the response near wc, but a PID's loop gain levels
+    off with it and rolls off without it."""
+    L = ct.tf([1, 3e4], [1, 3, 2])
+    G = as_tf(ct.tf2ss(L), 1.0)
+    assert np.roots(ct.tfdata(G)[0][0][0]) == pytest.approx([-3e4])
+
+
 def test_state_space_keeps_hidden_modes():
     unseen = ct.ss([[2, 0], [0, -1]], [[0], [1]], [[1, 1]], [[0]])  # the input can't reach the pole at 2
     assert cancelled_pole(as_tf(unseen, 1.0)) == pytest.approx(2)
