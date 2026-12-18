@@ -15,6 +15,8 @@ class Parameters:
         object.__setattr__(self, "source", source)
 
     def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
         try:
             return self._values[name]
         except KeyError:

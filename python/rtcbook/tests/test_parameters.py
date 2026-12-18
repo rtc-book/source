@@ -27,3 +27,8 @@ def test_values_are_read_only():
 def test_unknown_system():
     with pytest.raises(ValueError, match="T1a"):
         rtcbook.parameters("T9")
+
+
+def test_copy():
+    import copy
+    assert copy.copy(rtcbook.parameters()).J == 1.1e-05

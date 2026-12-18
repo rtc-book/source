@@ -14,6 +14,8 @@ class MatData:
         object.__setattr__(self, "_items", dict(items))
 
     def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
         try:
             return self._items[name]
         except KeyError:
@@ -47,7 +49,9 @@ def _convert(value):
         if value.dtype == object:
             return np.array([_convert(v) for v in value.flat], dtype=object).reshape(value.shape)
         return value
-    if isinstance(value, (np.bool_, np.number)):
+    if isinstance(value, np.integer):
+        return int(value)
+    if isinstance(value, (np.bool_, np.floating)):
         return float(value)
     return value
 

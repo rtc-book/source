@@ -30,7 +30,12 @@ p = rtcbook.parameters("T1a", examples=True)
 
 ## Loading .mat files
 
-`rtcbook.loadmat(path)` reads a `.mat` file. Variables are available as attributes and as keys. MATLAB structs become nested objects, 1-by-1 values become floats, and vectors become 1-D numpy arrays.
+`rtcbook.loadmat(path)` reads a `.mat` file. Variables are available as attributes and as keys. Values convert as follows:
+
+- 1-by-1 double values become Python floats; integer classes become ints.
+- Character arrays become `str`.
+- Vectors become 1-D numpy arrays.
+- Structs become nested objects (`MatData`); struct arrays become arrays of them.
 
 ```python
 d = rtcbook.loadmat("Lab7.mat")
