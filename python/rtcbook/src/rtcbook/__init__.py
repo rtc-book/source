@@ -5,6 +5,6 @@ from .parameters import Parameters, parameters
 from .pidtune import PID, pidtune
 from .sos2header import sos2header, tf2sos
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 
-__all__ = ["PID", "MatData", "Parameters", "loadmat", "parameters", "pidtune", "sos2header", "tf2sos", "__version__"]
+__all__ = ["PID", "MatData", "Parameters", "__version__", "loadmat", "parameters", "pidtune", "sos2header", "tf2sos"]

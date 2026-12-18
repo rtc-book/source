@@ -41,7 +41,7 @@ def _datestr(t: _dt.datetime) -> str:
 def _matlab_d(x: float) -> str:
     # MATLAB's %d prints a whole-valued double as an integer and any other
     # value as %e.
-    return f"{int(round(x))}" if float(x).is_integer() else f"{x:e}"
+    return f"{round(x)}" if float(x).is_integer() else f"{x:e}"
 
 
 def sos2header(file, sos, name: str, T: float, comment: str, *, now: _dt.datetime | None = None) -> None:
