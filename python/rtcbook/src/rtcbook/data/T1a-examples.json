@@ -1,10 +1,10 @@
 {
-  "source": "rtc-book/source commit e3e55c9, elmech_params_T1a.mat (R, L, Km, J, B, Ka); matlab/elmech_params/T1a-parameters.json (2023-07-21) for the fields e3e55c9 lacks (CPR, SPR, Vs, Is_max, i_max_amp)",
+  "source": "rtc-book/source commit cf502ea (2023-07-02), elmech_params_T1a.mat (R, L, Km, J, B, Ka), the version the book's worked examples were computed with; matlab/elmech_params/T1a-parameters.json at ff26e73 (2023-07-21) for the fields cf502ea lacks (CPR, SPR, Vs, Is_max, i_max_amp)",
   "values": {
     "R": 23.8,
     "L": 0.0022,
     "Km": 0.0698,
-    "J": 1.3274e-05,
+    "J": 1.1e-05,
     "B": 5.336838761194645e-06,
     "Ka": 0.06,
     "CPR": 512.0,

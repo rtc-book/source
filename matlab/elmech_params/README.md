@@ -6,7 +6,7 @@ These files hold the current best estimates. They can change when a system is me
 
 ## The worked examples' parameters
 
-The book's worked examples for the T1a (section 7.6, section 8.5, lab 8 and the chapter 8 problems) were computed with an earlier T1a estimate. Its values are in `elmech_params_T1a_examples.mat` and `T1a-examples-parameters.json`, which don't change. With them, the examples' numbers can be reproduced. `p_doc.source` says where each value came from.
+The book's worked examples for the T1a (section 7.6, section 8.5, lab 8 and the chapter 8 problems) were computed with the T1a estimate of July 2023. Its values are in `elmech_params_T1a_examples.mat` and `T1a-examples-parameters.json`, which don't change, so the examples' numbers can be reproduced after the current estimate changes. `p_doc.source` says where each value came from.
 
 `make_examples.py` makes `elmech_params_T1a_examples.mat` from `T1a-examples-parameters.json`. It needs Python with SciPy. The other `.mat` files are made by `make.m` in MATLAB.
 
