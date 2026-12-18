@@ -32,3 +32,12 @@ def test_unknown_system():
 def test_copy():
     import copy
     assert copy.copy(rtcbook.parameters()).J == 1.1e-05
+
+
+def test_example_T1a_matches_the_frozen_file_beside_the_mat_files():
+    import json
+    from pathlib import Path
+    f = Path(__file__).resolve().parents[3] / "matlab" / "elmech_params" / "T1a-examples-parameters.json"
+    if not f.exists():
+        pytest.skip("not in the rtc-book/source repository")
+    assert rtcbook.parameters("T1a", examples=True).as_dict() == json.loads(f.read_text())["p"]
