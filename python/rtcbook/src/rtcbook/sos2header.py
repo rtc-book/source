@@ -23,8 +23,10 @@ _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
 def tf2sos(C) -> np.ndarray:
     """Second-order sections (one row ``b0 b1 b2 a0 a1 a2`` per section)
     of a discrete SISO transfer function, with the gain in the first
-    section and the poles nearest the unit circle in the last, as MATLAB's
-    ``tf2sos(b, a)`` returns them."""
+    section and the poles nearest the unit circle in the last, the order
+    MATLAB's ``tf2sos(b, a)`` uses. The zeros may be paired with the poles
+    differently than MATLAB pairs them; the cascade is the same transfer
+    function either way."""
     if not ct.isdtime(C, strict=True):
         raise ValueError("tf2sos needs a discrete-time transfer function (use control.c2d first)")
     if C.ninputs != 1 or C.noutputs != 1:
