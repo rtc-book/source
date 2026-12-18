@@ -1,0 +1,26 @@
+# Comparing `pidtune()` with published optimal designs
+
+`published_optima.py` checks `rtcbook.pidtune()` without a crossover against the 1,072 optimal PI and PID designs in a report by Olof Garpinger. [The method note](../docs/pid-tuning.md#how-it-compares-with-published-optima) shows the result.
+
+The report may not be redistributed, so it isn't in this repository.
+
+1. Download the report (PDF): <https://lup.lub.lu.se/search/files/3206187/7792239.pdf>
+
+   Garpinger, O. (2015). *Optimal PI and PID Parameters for a Batch of Benchmark Process Models Representative for the Process Industry*. Report TFRT-7645, Lund University.
+
+2. Install `pdftotext`, which is part of Poppler (`brew install poppler` on macOS, `sudo apt install poppler-utils` on Ubuntu).
+
+3. In `python/rtcbook`, run
+
+   ```
+   uv run python validation/published_optima.py path/to/7792239.pdf
+   ```
+
+Options:
+
+- `--every 10` tries only every tenth process.
+- `--pidf` also designs PIDFs with three filter ratios, and compares them with the PIs and PIDs.
+- `--jobs 4` sets the number of processes that run at the same time.
+- `--save results.json` writes every design to a file. It contains numbers from the report, so don't publish it.
+
+With `--pidf`, allow up to 45 minutes with 6 jobs on an M-series Mac.

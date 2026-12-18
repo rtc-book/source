@@ -9,7 +9,7 @@ from plants import CASES, PLANTS
 
 import rtcbook
 from rtcbook import PID, parameters, pidtune
-from rtcbook.tuning import TunedPID, tune
+from rtcbook.tuning import TunedPID, load_error, tune
 
 
 def quiet(*args, **kwargs):
@@ -212,8 +212,6 @@ def test_note_is_true_about_noise():
 # --- errors ---------------------------------------------------------------
 
 def test_errors_explain_themselves(motor):
-    with pytest.raises(ValueError, match="wc, the crossover frequency in rad/s, is required"):
-        pidtune(motor, "PIDF")
     with pytest.raises(ValueError, match="integral_ratio applies only to"):
         pidtune(motor, "PIDF", 50.0, integral_ratio=10.0)
     with pytest.raises(ValueError, match="a PIDF can add 71.6° at most"):
@@ -367,4 +365,136 @@ def test_020_design_is_still_available(motor):
 def test_docstring_example():
     result = doctest.testmod(tune)
     assert result.failed == 0 and result.attempted > 0
-    assert rtcbook.__version__ == "0.3.0"
+    assert rtcbook.__version__ == "0.4.0"
+
+
+# --- without a crossover --------------------------------------------------
+
+@pytest.fixture
+def delayed_motor(motor):
+    """With the half sample that holding the output adds, for the 5 ms period
+    of section 8.5."""
+    return motor * ct.tf(*ct.pade(0.0025, 3))
+
+
+def test_least_load_error(delayed_motor):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        C = pidtune(delayed_motor, "PIDF")
+        fast = pidtune(delayed_motor, "pidf", Ms=1.7)
+    assert (C.kind, C.requested, C.Ms_limit, fast.Ms_limit) == ("pidf", "pidf", 1.4, 1.7)
+    assert C.target_margin is None and C.placement is None and C.phase_needed is None
+    assert max(C.Ms, C.Mt) == pytest.approx(1.4, rel=5e-3) and C.stable
+    assert C.wc == C.crossovers[-1][0] == pytest.approx(1 / (3 * C.Tf), rel=1e-4)
+    assert fast.iae < C.iae and fast.wc > C.wc
+    assert [r.year for r in C.references] == [2008, 2009, 1998] and C.notes == ()
+
+
+def test_load_error_in_both_modes():
+    """So that a design for a chosen crossover can be compared with the best."""
+    L = PLANTS["lag4"][0]
+    best = pidtune(L, "PI", Ms=1.68)
+    chosen = quiet(L, "PI", 0.3)
+    assert chosen.Ms_limit is None and chosen.Ms == pytest.approx(1.68, abs=0.005)
+    assert best.iae < chosen.iae < 1.5 * best.iae
+
+
+def test_half_a_sample_stands_for_the_sampled_loop(motor, delayed_motor):
+    """The peaks of the loop as it runs: the controller by Tustin's method, the
+    plant with its input held."""
+    T = 0.005
+    z = np.exp(1j * T * np.geomspace(0.01, 0.999 * np.pi / T, 20_000))
+    C = pidtune(delayed_motor, "PIDF")
+    loop = ct.sample_system(C.tf, T, "tustin")(z) * ct.sample_system(motor, T, "zoh")(z)
+    assert np.max(np.maximum(1, np.abs(loop)) / np.abs(1 + loop)) == pytest.approx(1.4, rel=0.01)
+    # Section 8.5 chooses 50 rad/s, and this comes close, with less load error.
+    assert C.wc == pytest.approx(40.5, abs=0.2)
+    assert C.iae < 0.85 * load_error(pidtune(motor, "PIDF", 50.0), delayed_motor)
+
+
+def test_report_without_a_crossover():
+    C = pidtune(PLANTS["lag4"][0], "PID")
+    assert C.report() == """\
+Asked for a PID with peaks of S and T of at most 1.4, got a PID.
+Load error (IAE) 2.136, crossover 0.4538 rad/s, phase margin 58.8°, Ms 1.40, Mt 1.11, stable
+The loop goes unstable if its gain rises by a factor of 5.91.
+Method: least IAE with the Nyquist curve outside the Ms and Mt circles
+Sources: Garpinger & Hägglund (2008); Garpinger (2009), chapter 4"""
+    assert "Ms circles, filter pole at 3 wc" not in C.report()
+    assert pidtune(PLANTS["lag4"][0], "PIDF").method.endswith("circles, filter pole at 3 wc")
+
+
+def test_simpler_type_without_a_crossover():
+    with pytest.warns(UserWarning, match="pidtune: found no PI with less load error than an integrator, "
+                                         "so this is an integrator") as caught:
+        C = pidtune(PLANTS["osc"][0], "PI")
+    assert len(caught) == 1 and caught[0].filename == __file__
+    assert C.kind == "i" and C.Ki > 0 and "got an integrator." in C.report()
+
+
+def test_arguments_of_the_two_modes(motor):
+    for options, message in [
+        ({"wc": 50.0, "Ms": 1.4}, "Ms applies only without wc"),
+        ({"pm": 60.0}, "pm applies only to a design for a given crossover"),
+        ({"placement": "equal-zeros"}, "placement applies only to"),
+        ({"integral_ratio": 10.0}, "integral_ratio applies only to"),
+        ({"Ms": 1.0}, "Ms must be above 1 and at most 2"),
+        ({"Ms": 2.1}, "Ms must be above 1 and at most 2"),
+        ({"Ms": np.nan}, "Ms must be above 1 and at most 2"),
+        ({"filter_ratio": 0}, "filter_ratio must be a finite number > 0"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            pidtune(motor, "PIDF", **options)
+
+
+def test_motor_needs_its_delay(motor):
+    for kind in ("PID", "PIDF"):
+        with pytest.raises(ValueError, match=f"L doesn't limit the gain of a {kind}: .*delay of its sampling.*give a wc, "
+                                             "or ask for a PI"):
+            pidtune(motor, kind)
+    assert pidtune(motor, "PI").kind == "pi"
+    with pytest.raises(ValueError, match=r"or give a wc\.$"):
+        pidtune(PLANTS["lag1"][0], "PI")
+
+
+def test_negative_gain_without_a_crossover(motor):
+    for L, kind in ((ct.tf([-1], [1, 1]), "PI"), (ct.tf([-1], [1, 2, 1]), "PID"), (-motor, "PIDF")):
+        with pytest.raises(ValueError, match="tune -L and negate the gains"):
+            pidtune(L, kind)
+
+
+def test_no_robust_design():
+    L = PLANTS["unst"][0] * ct.tf(*ct.pade(0.1, 3))
+    with pytest.raises(ValueError, match="found no PI controller that keeps the peaks of S and T at or below 1.4. The "
+                                         r"lowest peak found is 1\.\d\d, so try Ms=1\.\d+ or more") as error:
+        pidtune(L, "PI")
+    advice = float(str(error.value).split("Ms=")[1].split()[0])
+    assert pidtune(L, "PI", Ms=advice).stable  # the advice works, and isn't too careful
+    with pytest.raises(ValueError, match="found no PI"):
+        pidtune(L, "PI", Ms=0.96 * advice)
+    with pytest.raises(ValueError, match="and the highest limit allowed is 2. If L has a delay"):
+        pidtune(PLANTS["unst"][0] * ct.tf(*ct.pade(0.5, 4)), "PI")
+    with pytest.raises(ValueError, match="tune -L and negate the gains"):
+        pidtune(-PLANTS["lag3"][0], "PI")
+    with pytest.raises(ValueError, match="A PIDF can, so ask for that"):  # a PI can't stabilize a double integrator
+        pidtune(ct.tf([1], [1, 0, 0]) * ct.tf(*ct.pade(0.1, 3)), "PI")
+
+
+def test_plants_refused_in_both_modes(motor):
+    for L, message in [
+        (ct.tf([1, 0], [1, 2, 1]), "cancels the controller's integral action"),
+        (ct.tf([1, -3], [1, -2, -3]), "unstable pole at s = 3"),
+        (ct.tf([1], [1, 0.5], 0.1), "L is discrete"),
+        (ct.tf([0], [1]), "L is zero"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            pidtune(L, "PI")
+
+
+def test_state_space_plant_without_a_crossover(delayed_motor):
+    """Nothing says which frequencies matter, and the gain is low."""
+    for gain in (1.0, 1e-8):
+        L = gain * delayed_motor
+        C, D = pidtune(L, "PID"), pidtune(ct.tf2ss(L), "PID")
+        assert (C.Kp, C.Ki, C.Kd) == pytest.approx((D.Kp, D.Ki, D.Kd), rel=5e-3)
+        assert C.iae == pytest.approx(D.iae, rel=1e-4)

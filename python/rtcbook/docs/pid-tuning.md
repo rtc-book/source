@@ -1,6 +1,13 @@
 # How `rtcbook.pidtune()` designs a controller
 
-`rtcbook.pidtune(L, kind, wc, pm)` designs a PI, PID or PIDF controller C for a loop L (plant times sensor). The loop C·L crosses 0 dB at `wc` with the phase margin `pm`. This note gives each formula, where it is published, and which function in `rtcbook.tuning` uses it. The numbers in brackets refer to the list at the end.
+`rtcbook.pidtune()` designs a PI, PID or PIDF controller C for a loop L (plant times sensor). There are two ways to use it:
+
+- `pidtune(L, kind, wc, pm)`: the loop C·L crosses 0 dB at `wc` with the phase margin `pm`. [Part 1](#part-1-a-given-crossover) explains it.
+- `pidtune(L, kind)`: no crossover is given. The controller has the least load error that a robust loop allows. [Part 2](#part-2-no-crossover-given) explains it.
+
+This note gives each formula, where it is published, and which function in `rtcbook.tuning` uses it. The numbers in brackets refer to the list at the end.
+
+# Part 1: a given crossover
 
 ## The phase the controller must add
 
@@ -104,17 +111,105 @@ We asked for a PIDF with a 60° margin on 16 plants at 17 crossovers each. The p
 
 The one case where the PI did better has Ms = 29.7, far above the limit of 2 where the warning starts. So equal zeros usually reject loads better than a PI, but they amplify measurement noise more. When a PI would also meet the margin, the report says so.
 
-## Limits
+# Part 2: no crossover given
+
+## What is optimized
+
+`pidtune(L, kind, Ms=1.4)` looks for the controller with the least load error among the robust ones.
+
+- **Load error** is the integrated absolute error (IAE) after a unit step at the plant's input. `C.iae` holds it, in both modes, so you can compare a design of your own with the best one. (`load_error()`)
+- **Robust** means that the peaks of |S| and |T| are both at most `Ms`. The default is 1.4, and you can choose any limit above 1 and up to 2. A higher limit gives a faster loop that is less robust.
+
+## The method
+
+The method is that of Garpinger and Hägglund [8], described in detail in chapter 4 of [9]. (`least_error()`)
+
+1. Search over the integral time Ti and the derivative time Td with the Nelder–Mead method.
+2. For each Ti and Td, find the gains K that keep the Nyquist curve outside the two circles that stand for the limits on S and T. With x = Re G, m = |G|², and G the loop for K = 1, the conditions at each frequency are
+
+   ```
+   K² m + 2 K x + 1 − 1/Ms² ≥ 0          for S
+   K² m (1 − 1/Ms²) + 2 K x + 1 ≥ 0      for T
+   ```
+
+   Each one forbids the gains between its two roots. (`allowed_gains()`)
+3. In each allowed range that gives a stable loop, find the gain with the least load error. It is usually the highest one, where the curve touches a circle.
+
+Åström, Panagopoulos and Hägglund [10] designed PI controllers under such circles before that, for the most integral gain.
+
+The code differs from [8] and [9] in four ways:
+
+- **Gains inside a range.** The published method looks only at designs that touch a circle. That is optimal for limits below about 1.8 [5, p. 42]; [11, p. 6] says it typically stops being so above 2.0. With a lightly damped plant it can happen sooner, so this code also looks inside the range when a slightly lower gain is better.
+- **The start.** The published method starts from the AMIGO tuning rule, which needs a plant that looks like a first-order lag with a delay. This code scans Ti for eight ratios Td/Ti, and near the controller that cancels each light resonance of the plant. It searches from the best three and from the best PI.
+- **The filter.** A PIDF's filter acts on the derivative only, with its pole at 3 times the crossover that results. The filter is part of the loop that is optimized. For that, step 2 works with the crossover instead of K: each crossover sets the filter and then the gain.
+- **The IAE** comes from the closed loop's poles and residues instead of a simulation.
+
+The problem isn't convex, so no search of this kind can promise the best design of all. The comparisons below show how close it comes.
+
+## Put the delay in the model
+
+For a simple plant, a higher gain always gives less load error, and then there is no best design. That is so if all zeros are in the left half-plane and the plant has at most one more pole than zeros (for a PI), or two (for a PID or PIDF). `pidtune()` refuses such a plant. The motor of the book's section 8.5 is one, for a PID or PIDF. (`limits_gain()`)
+
+A real loop always has a limit, and usually it is a delay. Holding the controller's output for a sample period T delays it by T/2 on average. If the program writes its output one period after it reads the sensor, add another T.
+
+```python
+T = 0.005
+D = ct.tf(*ct.pade(T / 2, 3))
+C = rtcbook.pidtune(GP * D, "PIDF")
+```
+
+For the motor of section 8.5, this model's peaks agree within 0.5% with those of the sampled loop. The design crosses over at 41 rad/s. Section 8.5 chooses 50 rad/s, and that design has 20% more load error and an Ms of 1.45.
+
+`pade` is an approximation, and if its order is too low the true peaks are higher than the report says. For e⁻ˢ/(1 + 0.01s)², a plant with a delay 100 times as long as its lags, an order of 6 gives a true peak of 1.81 and an order of 12 gives 1.40. If the delay dominates the plant, try a higher order and see whether the design changes.
+
+## How it compares with published optima
+
+Garpinger's report [11] prints the optimal PI and PID for 134 processes at limits of 1.2, 1.4, 1.6 and 1.8. That makes 1,072 designs. We tuned the same processes and judged both sets of gains with the exact delay. The table shows our load error over the published design's.
+
+| | Median | 5% to 95% | Worst |
+|---|---|---|---|
+| PI, 1.2 | 1.000 | 0.979 to 1.015 | 1.031 |
+| PI, 1.4 | 1.000 | 0.990 to 1.015 | 1.018 |
+| PI, 1.6 | 1.000 | 0.984 to 1.007 | 1.020 |
+| PI, 1.8 | 1.000 | 0.996 to 1.004 | 1.013 |
+| PID, 1.2 | 1.000 | 0.965 to 1.011 | 1.027 |
+| PID, 1.4 | 0.998 | 0.933 to 1.005 | 1.034 |
+| PID, 1.6 | 0.999 | 0.860 to 1.003 | 1.009 |
+| PID, 1.8 | 0.999 | 0.874 to 1.003 | 1.009 |
+
+- The published gains are rounded to two or three digits, which explains most of the differences of a few percent.
+- With a Padé order of 6, 11 of the 1,072 designs break their limit by more than 0.5% under the exact delay. With an order of 12, 4 still do, by 2.4% at most. They are the PIDs for e⁻ˢ/(1 + 0.02s)².
+
+[`validation/`](../validation/README.md) has the script and says how to run it. The package's tests check 22 of these designs, and compare some PIDs and PIDFs with a search from random starts.
+
+## What the filter costs
+
+A filter makes the load error larger, and keeps the measurement noise from being amplified. The table shows medians over the same 134 processes at a limit of 1.4. The gain at high frequency is what multiplies fast measurement noise.
+
+| Filter pole | Load error over the PID's | Load error over the PI's | Gain at high frequency over the PI's |
+|---|---|---|---|
+| 3 times the crossover (the default) | 2.1 | 0.75 | 2.7 |
+| 5 times | 1.7 | 0.62 | 4.9 |
+| 10 times | 1.4 | 0.50 | 12 |
+
+If your measurement has little noise, `filter_ratio=5` or `10` gives a better design. The default PIDF had less load error than the PI for all 134 processes, by 12% at least.
+
+## Which type you get
+
+A simpler type than you asked for is returned, with a warning, if the one you asked for isn't at least 0.1% better. That happens with lightly damped plants, where even a PI can turn into an integrator. If no design meets the limit, the error gives the lowest peak that was found and, if one exists, a limit that works.
+
+# Limits
 
 - The plant must be continuous-time, with one input and one output. Replace a delay with a Padé approximation (`control.pade`).
-- You choose the crossover. The tuner doesn't look for a good one.
+- Both modes design for load disturbances and robustness. The response to a step in the reference can overshoot.
 - It refuses a plant with a pole on the imaginary axis (other than s = 0) or to its right that one of its own zeros cancels. No controller can make that loop stable.
 - Pass a state-space model as it is. Converting it with `control.tf` first can lose accuracy, above all for a plant with a low gain.
-- For a plant with a negative gain, tune −L and change the sign of the gains.
+- Only designs with positive gains are considered. For a plant with a negative gain, tune −L and change the sign of the gains.
+- Without `wc`, a PI takes less than a second and a PIDF a few seconds. A plant with several light resonances, or a very sharp one (a damping ratio of 0.001, say), can take 10 seconds or more.
 
 MATLAB's `pidtune()` uses a different method, described in US patents 8,467,888 and 9,886,008. This package doesn't implement it, so its PID and PIDF gains differ from MATLAB's.
 
-## References
+# References
 
 1. Åström, K. J. & Hägglund, T. (1984). Automatic tuning of simple regulators with specifications on phase and amplitude margins. *Automatica* 20(5), 645–651. [doi:10.1016/0005-1098(84)90014-1](https://doi.org/10.1016/0005-1098(84)90014-1), [open copy](https://lup.lub.lu.se/record/8496536)
 2. Ziegler, J. G. & Nichols, N. B. (1942). Optimum settings for automatic controllers. *Transactions of the ASME* 64(8), 759–765. [doi:10.1115/1.4019264](https://doi.org/10.1115/1.4019264)
@@ -123,3 +218,7 @@ MATLAB's `pidtune()` uses a different method, described in US patents 8,467,888 
 5. Garpinger, O. (2015). [*Analysis and Design of Software-Based Optimal PID Controllers*](https://lucris.lub.lu.se/ws/files/3650342/5275184.pdf). Doctoral thesis, Lund University.
 6. Åström, K. J. (2002). PID control. [Chapter 6 of *Control System Design*](https://www.cds.caltech.edu/~murray/courses/cds101/fa02/caltech/astrom-ch6.pdf), lecture notes.
 7. Preitl, S. et al. (2012). Controller design methods for driving systems based on extensions of symmetrical optimum method with DC and BLDC motor applications. *IFAC Proceedings Volumes* 45(3), 264–269. [doi:10.3182/20120328-3-IT-3014.00045](https://doi.org/10.3182/20120328-3-IT-3014.00045)
+8. Garpinger, O. & Hägglund, T. (2008). A software tool for robust PID design. *IFAC Proceedings Volumes* 41(2), 6416–6421. [doi:10.3182/20080706-5-KR-1001.01082](https://doi.org/10.3182/20080706-5-KR-1001.01082)
+9. Garpinger, O. (2009). [*Design of Robust PID Controllers with Constrained Control Signal Activity*](https://lup.lub.lu.se/search/files/3401075/8146224.pdf). Licentiate thesis, Lund University.
+10. Åström, K. J., Panagopoulos, H. & Hägglund, T. (1998). Design of PI controllers based on non-convex optimization. *Automatica* 34(5), 585–601. [doi:10.1016/S0005-1098(98)00011-9](https://doi.org/10.1016/S0005-1098(98)00011-9)
+11. Garpinger, O. (2015). [*Optimal PI and PID Parameters for a Batch of Benchmark Process Models Representative for the Process Industry*](https://lup.lub.lu.se/search/files/3206187/7792239.pdf). Report TFRT-7645, Lund University.

@@ -47,6 +47,19 @@ REFERENCES: dict[str, Reference] = {
         "PID control",
         "Chapter 8 of a draft of Feedback Systems, 3 November 2004, Caltech CDS 101",
         "https://www.cds.caltech.edu/~murray/courses/cds101/fa04/caltech/am04_ch8-3nov04.pdf"),
+    # The least load error with limited peaks
+    "garpinger2008": Reference(
+        "Garpinger, O. & Hägglund, T.", 2008,
+        "A software tool for robust PID design",
+        "IFAC Proceedings Volumes 41(2), 6416-6421", "https://doi.org/10.3182/20080706-5-KR-1001.01082"),
+    "garpinger2009": Reference(
+        "Garpinger, O.", 2009,
+        "Design of Robust PID Controllers with Constrained Control Signal Activity",
+        "Licentiate thesis, Lund University", "https://lup.lub.lu.se/search/files/3401075/8146224.pdf"),
+    "astrom1998": Reference(
+        "Åström, K. J. & Panagopoulos, H. & Hägglund, T.", 1998,
+        "Design of PI controllers based on non-convex optimization",
+        "Automatica 34(5), 585-601", "https://doi.org/10.1016/S0005-1098(98)00011-9"),
     # Limits and robustness
     "astrom2002": Reference(
         "Åström, K. J.", 2002,

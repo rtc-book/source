@@ -47,7 +47,12 @@ d.keys()
 
 ## Tuning a PID controller
 
-`rtcbook.pidtune(L, kind, wc, pm=60)` designs a controller for the continuous loop `L` (plant times sensor). The loop crosses 0 dB at `wc` rad/s with a phase margin of `pm` degrees. `kind` is `"PI"`, `"PID"` or `"PIDF"` (a PID with a filtered derivative).
+`rtcbook.pidtune()` designs a controller for the continuous loop `L` (plant times sensor). `kind` is `"PI"`, `"PID"` or `"PIDF"` (a PID with a filtered derivative). There are two ways to use it:
+
+- `pidtune(L, kind, wc, pm=60)`: the loop crosses 0 dB at `wc` rad/s with a phase margin of `pm` degrees.
+- `pidtune(L, kind, Ms=1.4)`: the controller has the least load error (IAE) that a robust loop allows. The peaks of the sensitivity functions S and T are at most `Ms`.
+
+### With a crossover
 
 ```python
 import control as ct
@@ -73,13 +78,41 @@ Method: two equal zeros (Ti = 4 Td), filter pole at 3 wc
 Sources: Åström & Hägglund (1984), eqs. 9-12; Ziegler & Nichols (1942)
 ```
 
-The design methods come from the literature, mainly Åström and Hägglund's 1984 paper on phase-margin tuning. [How `pidtune()` designs a controller](https://github.com/rtc-book/source/blob/main/python/rtcbook/docs/pid-tuning.md) gives each formula and its source. It isn't the method of MATLAB's `pidtune()`.
-
 - If the type you ask for can't give the margin at `wc` but a simpler one can, you get the simpler one and a warning.
 - If no type can, the `ValueError` says why.
 - A warning also tells you when the peak sensitivity Ms is above 2, which means the loop is sensitive to errors in the plant model.
 - `C.phase_margin`, `C.Ms`, `C.Mt`, `C.gain_up`, `C.gain_down` and `C.crossovers` hold the numbers in the report, and `C.references` the publications.
 - `placement="fixed-ratios"` uses the rule of rtcbook 0.2.0: the integral zero is at `wc/10`. The default makes the two zeros equal.
+
+### Without a crossover
+
+What limits the gain of a loop is usually a delay, so the model must have one. Here it is half a sample period, because the controller's output is held for a sample.
+
+```python
+D = ct.tf(*ct.pade(0.005 / 2, 3))          # half a sample of 5 ms
+C = rtcbook.pidtune(GP * D, "PIDF")
+print(C)
+print(C.report())
+```
+
+This prints:
+
+```text
+PIDF: Kp = 0.793987, Ki = 8.94996, Kd = 0.109457, Tf = 0.00819727
+Asked for a PIDF with peaks of S and T of at most 1.4, got a PIDF.
+Load error (IAE) 0.2158, crossover 40.66 rad/s, phase margin 55.5°, Ms 1.40, Mt 1.40, stable
+The loop goes unstable if its gain rises by a factor of 8.92 or falls by a factor of 4.12.
+Method: least IAE with the Nyquist curve outside the Ms and Mt circles, filter pole at 3 wc
+Sources: Garpinger & Hägglund (2008); Garpinger (2009), chapter 4
+```
+
+- A higher `Ms`, up to 2, gives a faster loop that is less robust.
+- `C.iae` is the load error. Designs with a given crossover have it too, so you can compare the two.
+- If the plant doesn't limit the gain, or no design is robust enough, the `ValueError` says what to change.
+
+### Sources
+
+The design methods come from the literature: mainly Åström and Hägglund's 1984 paper on phase-margin tuning, and Garpinger and Hägglund's 2008 paper on robust PID design. [How `pidtune()` designs a controller](https://github.com/rtc-book/source/blob/main/python/rtcbook/docs/pid-tuning.md) gives each formula and its source, and compares the designs with published ones. These aren't the methods of MATLAB's `pidtune()`.
 
 ## Writing a controller to a C header
 
