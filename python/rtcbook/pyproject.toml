@@ -1,0 +1,20 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "rtcbook"
+version = "0.1.0"
+description = "Python helpers for An Introduction to Real-Time Computing for Mechanical Engineers (rtcbook.org)"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "Rico Picone" }]
+dependencies = ["numpy", "scipy", "matplotlib", "control>=0.10.1"]
+
+[project.urls]
+Homepage = "https://rtcbook.org"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/rtcbook"]
