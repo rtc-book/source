@@ -5,7 +5,7 @@ discrete, and the discrete control effort I_S(t) and v_S(t).
 
 The design follows the Python text of 8.5 line for line. Run:
 
-    uv run --with "rtcbook>=0.2.0" --with matplotlib python step_response_2q.py OUTDIR
+    uv run --with "rtcbook>=0.3.0" --with matplotlib python step_response_2q.py OUTDIR
 
 It writes, in OUTDIR, the two subfigures as PDF (typeset by LuaLaTeX with the
 book's fonts, newpxtext and newpxmath) and as SVG (converted from the PDF

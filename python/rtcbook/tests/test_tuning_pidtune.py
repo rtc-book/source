@@ -110,7 +110,7 @@ def test_promises_on_random_plants(kind, placement):
         for i in np.flatnonzero(np.diff(np.sign(np.abs(h) - 1))):
             assert abs(np.degrees(np.angle(-h[i]))) > pm - 1.0
         assert abs(h[-1]) < 1
-        # Garpinger (2015), p. 2 of paper I: what Ms guarantees
+        # Garpinger (2015), p. 64: the margins that Ms guarantees
         assert C.gain_up == np.inf or C.gain_up * (C.Ms - 1) >= C.Ms * (1 - 1e-6)
         assert abs(C.phase_margin) >= 2 * np.degrees(np.arcsin(1 / (2 * C.Ms))) - 1e-6
     assert designs >= 60

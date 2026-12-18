@@ -47,7 +47,7 @@ d.keys()
 
 ## Tuning a PID controller
 
-`rtcbook.pidtune(L, kind, wc, pm=60)` designs a controller of `kind` `"PI"`, `"PID"` or `"PIDF"` for the continuous loop `L` (plant times sensor) so that the loop crosses 0 dB at `wc` rad/s with a phase margin of `pm` degrees. The rule: the integral zero is at `wc/10` (`integral_ratio=10`); for PIDF, the derivative filter pole is at `3*wc` (`filter_ratio=3`); the derivative zero (for PI, the integral zero) makes up the phase; the gain sets the crossover. It is not MATLAB's `pidtune()` algorithm. It raises `ValueError` when the rule can't reach the margin at `wc` or the closed loop would be unstable.
+`rtcbook.pidtune(L, kind, wc, pm=60)` designs a controller for the continuous loop `L` (plant times sensor). The loop crosses 0 dB at `wc` rad/s with a phase margin of `pm` degrees. `kind` is `"PI"`, `"PID"` or `"PIDF"` (a PID with a filtered derivative).
 
 ```python
 import control as ct
@@ -56,9 +56,30 @@ import rtcbook
 p = rtcbook.parameters("T1a", examples=True)
 GP = ct.tf([p.Ka * p.Km], [p.J, p.B, 0])   # motor position from voltage
 C = rtcbook.pidtune(GP, "PIDF", 50)        # crossover at 50 rad/s, 60 degree margin
-print(C)                                   # PIDF: Kp = ..., Ki = ..., Kd = ..., Tf = ...
+print(C)
+print(C.report())
 T = ct.feedback(C.tf * GP, 1)              # C.tf is the controller's transfer function
 ```
+
+This prints:
+
+```text
+PIDF: Kp = 1.42772, Ki = 3.85786, Kd = 0.127377, Tf = 0.00666667
+Asked for a PIDF, got a PIDF: the controller must add 59.4° at 50 rad/s.
+Crossover 50 rad/s, phase margin 60.0°, Ms 1.25, Mt 1.19, stable
+The loop goes unstable if its gain falls by a factor of 22.2.
+Note: Åström (2002) gives about 50° as the most lead to expect from derivative action, and this needs 59.4°; watch the measurement noise
+Method: two equal zeros (Ti = 4 Td), filter pole at 3 wc
+Sources: Åström & Hägglund (1984), eqs. 9-12; Ziegler & Nichols (1942)
+```
+
+The design methods come from the literature, mainly Åström and Hägglund's 1984 paper on phase-margin tuning. [How `pidtune()` designs a controller](https://github.com/rtc-book/source/blob/main/python/rtcbook/docs/pid-tuning.md) gives each formula and its source. It isn't the method of MATLAB's `pidtune()`.
+
+- If the type you ask for can't give the margin at `wc` but a simpler one can, you get the simpler one and a warning.
+- If no type can, the `ValueError` says why.
+- A warning also tells you when the peak sensitivity Ms is above 2, which means the loop is sensitive to errors in the plant model.
+- `C.phase_margin`, `C.Ms`, `C.Mt`, `C.gain_up`, `C.gain_down` and `C.crossovers` hold the numbers in the report, and `C.references` the publications.
+- `placement="fixed-ratios"` uses the rule of rtcbook 0.2.0: the integral zero is at `wc/10`. The default makes the two zeros equal.
 
 ## Writing a controller to a C header
 
