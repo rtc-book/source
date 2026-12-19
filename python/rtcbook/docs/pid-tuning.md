@@ -5,7 +5,10 @@
 - `pidtune(L, kind, wc, pm)`: the loop C·L crosses 0 dB at `wc` with the phase margin `pm`. [Part 1](#part-1-a-given-crossover) explains it.
 - `pidtune(L, kind)`: no crossover is given. The controller has the least load error that a robust loop allows. [Part 2](#part-2-no-crossover-given) explains it.
 
-Without a crossover there is also an option for when the controller's output is too noisy: `pidtune(L, "PIDF", Mn=7)`. [Part 3](#part-3-a-limit-on-measurement-noise) shows how to use it, and has [a primer](#a-primer-on-mn) on the theory.
+Two options help if you need them:
+
+- **The controller runs as a program.** Give its sample period in seconds as `T`, in either way. [Part 2](#put-the-delay-in-the-model) says what it does.
+- **The controller's output is too noisy.** Without a crossover you can limit the noise: with `Mn` for errors that come in steps, such as an encoder's counts ([Part 3](#part-3-a-limit-on-measurement-noise)), or with `noise` for random errors ([Part 4](#part-4-a-limit-on-random-noise)). Both parts start with how to use the limit, and you don't need the theory for that.
 
 This note gives each formula, where it is published, and which function in `rtcbook.tuning` uses it. The numbers in brackets refer to the list at the end.
 
@@ -83,6 +86,10 @@ The result also reports these numbers, which don't decide whether a design is us
 - **Mt**, the peak of |T| = |C·L/(1 + C·L)|. If Mt is above 2 and Ms isn't, the report has a note.
 - **The gain limits**: how far the loop gain can rise or fall before the closed loop goes unstable.
 
+With `T`, the loop includes the delay of the sampling, and the margin `pm` holds with it. That takes more lead from the controller, which can cost much load error. For the motor of section 8.5 at 50 rad/s and 60°, `T=0.005` raises the lead from 59° to 67° and the load error from 0.26 to 1.5. A smaller `pm` avoids most of that: 52° gives 0.23, with an Ms of 1.45.
+
+The design is then checked as a program too ([Part 4](#how-the-program-is-analyzed) explains how). If the program's highest peak of S and T is more than 5% above the design's, the report has a note, and above 2 Python shows a warning. If the program is unstable, you get a `ValueError`. That happens if the gain is still high near half the sample rate.
+
 A design that needs more than 50° of lead gets a note in its report. Åström [6] gives "about 50°" as the phase advance that derivative action can provide.
 
 ## What the tests compare with the literature
@@ -152,15 +159,25 @@ The problem isn't convex, so no search of this kind can promise the best design 
 
 For a simple plant, a higher gain always gives less load error, and then there is no best design. That is so if all zeros are in the left half-plane and the plant has at most one more pole than zeros (for a PI), or two (for a PID or PIDF). `pidtune()` refuses such a plant. The motor of the book's section 8.5 is one, for a PID or PIDF. (`limits_gain()`)
 
-A real loop always has a limit, and usually it is a delay. Holding the controller's output for a sample period T delays it by T/2 on average. If the program writes its output one period after it reads the sensor, add another T.
+A real loop always has a limit, and usually it is a delay. Holding the controller's output for a sample period T delays it by T/2 on average. Give the sample period, and the tuner includes that delay:
 
 ```python
-T = 0.005
-D = ct.tf(*ct.pade(T / 2, 3))
-C = rtcbook.pidtune(GP * D, "PIDF")
+C = rtcbook.pidtune(GP, "PIDF", T=0.005)
 ```
 
-For the motor of section 8.5, this model's peaks agree within 0.5% with those of the sampled loop. The design crosses over at 41 rad/s. Section 8.5 chooses 50 rad/s, and that design has 20% more load error and an Ms of 1.45.
+The design crosses over at 39 rad/s. Section 8.5 chooses 50 rad/s, and that design has 11% more load error and an Ms of 1.44.
+
+`T` does two more things:
+
+- **The peaks of the program are at most `Ms` too.** The delay of half a sample doesn't tell everything about a program. For a first-order plant, such as a motor's speed, the gain stays high up to half the sample rate. There, a design with only the delay can have an Ms of 2.0 while the peak of the real program is 1500. So the search looks at the loop with the sampled plant and the converted controller as well. For first-order plants the result is usually a PI. For the motor's position the two peaks differ by only 0.4%, but keeping the program's at 1.4 costs 8% of load error. [Part 4](#how-the-program-is-analyzed) explains the analysis.
+- **The report describes the program.** It assumes that you convert C with Tustin's method, and gives the jump and the random noise in the program's output.
+
+If your loop has another delay, put it in `L`. For example, a program that writes its output one period after it reads the sensor has a delay of T more:
+
+```python
+D = ct.tf(*ct.pade(T, 3))
+C = rtcbook.pidtune(GP * D, "PIDF", T=T)
+```
 
 `pade` is an approximation, and if its order is too low the true peaks are higher than the report says. For e⁻ˢ/(1 + 0.01s)², a plant with a delay 100 times as long as its lags, an order of 6 gives a true peak of 1.81 and an order of 12 gives 1.40. If the delay dominates the plant, try a higher order and see whether the design changes.
 
@@ -206,11 +223,13 @@ A simpler type than you asked for is returned, with a warning, if the one you as
 
 `Mn` is optional. Design without it first, and use it only if the controller's output turns out too noisy.
 
-1. **Read the report.** For the motor of section 8.5 with the half-sample delay (Part 2), `pidtune(L, "PIDF")` reports: "Fast noise: a sudden measurement error of 1 moves the output by 14.1 (Mn)". The motor's output is in volts and its measurement in radians. One encoder count is 0.00307 rad, so it moves the output by 14.1 · 0.00307 = 0.043 V.
-2. **If that is too much, ask for less.** `pidtune(L, "PIDF", Mn=7)` finds the best design that moves the output by at most 7 V per rad, or 21 mV per count.
-3. **See what it costs.** The load error rises from 0.216 to 0.318.
+1. **Read the report.** For the motor of section 8.5, `pidtune(L, "PIDF", T=0.005)` reports: "Fast noise: a sudden measurement error of 1 moves the output by 10.1 (Mn is 12.9)". The motor's output is in volts and its measurement in radians. One encoder count is 0.00307 rad, so it moves the output by 10.1 · 0.00307 = 0.031 V.
+2. **If that is too much, ask for a lower Mn.** `pidtune(L, "PIDF", T=0.005, Mn=7)` finds the best design with about half of it. One count then moves the output by 18 mV.
+3. **See what it costs.** The load error rises from 0.234 to 0.320.
 
-With `Mn`, the search also places the filter. So the first design's own value, `Mn=14.1`, gives a better design for the same number: its load error is 0.135.
+The program's jump is lower than Mn, because the conversion to a program softens it ([below](#three-ways-to-read-it)). Without `T` the report gives only Mn.
+
+With `Mn`, the search also places the filter. So the first design's own value, `Mn=12.9`, gives a better design for the same number: its load error is 0.152.
 
 The rest of Part 3 is the theory. You don't need it to use `Mn`.
 
@@ -258,10 +277,11 @@ Mn has the units of the output over those of the measurement: V/rad for the moto
 
 ### Three ways to read it
 
-- **A jump.** When the measurement jumps by 1, the output of C jumps by Mn. A program's output jumps by Kp + Ki·T/2 + Kd/(Tf + T/2) if you convert C with Tustin's method for a sample period T. For a PI that is more than Mn, by Ki·T/2. For a PIDF with a fast filter it is less: 0.76 times Mn for the motor at 5 ms with Mn = 16.3.
+- **A jump.** When the measurement jumps by 1, the output of C jumps by Mn. A program's output jumps by Kp + Ki·T/2 + Kd/(Tf + T/2) if you convert C with Tustin's method for a sample period T. With `T`, the report gives that number, and `C.jump` holds it. For a PI that is more than Mn, by Ki·T/2. For a PIDF with a fast filter it is less: 0.76 times Mn for the motor at 5 ms with Mn = 16.3.
 - **An error that alternates.** With Tustin's method, the program's gain at half the sample rate is exactly Mn. So an error that changes sign at every sample is multiplied by Mn.
 - **Random noise.** If the error is random and independent from sample to sample, it contains all frequencies up to half the sample rate, not only the high ones. So the rms of the output's noise depends on the whole loop:
-  - For the motor at 5 ms it is close to Mn times the rms of the error: 0.98 times that for Mn = 1, and 0.82 times that for Mn = 56.
+  - With `T`, the report gives it, and `C.noise` holds it. [Part 4](#part-4-a-limit-on-random-noise) shows how to limit it.
+  - For the motor at 5 ms it is close to Mn times the rms of the error: 0.98 times that for Mn = 1, and 0.81 times that for Mn = 56.
   - For a PI with a small Kp it can be much more than Mn says, because most of the noise passes through the integral part. For 1/(s + 1)⁴ with a sample period of 0.5 s, it is 2.4 times that for Mn = 0.1, and 10 times that for Mn = 0.02. An integrator has Mn = 0 and still passes noise.
 
 ### How to choose it
@@ -270,28 +290,19 @@ You can start from the report of a design without `Mn`, as above. Or work it out
 
 For the motor, the encoder has 2048 counts per revolution, so one count is 2π/2048 = 0.00307 rad. If one count may move the output by 50 mV, then Mn = 0.05/0.00307 = 16.3 V/rad.
 
-For random noise, start with the rms that you accept in the output, divided by the rms of the noise. Then compute the ratio that the design really has. `L` must include the delay of half a sample (Part 2):
-
-```python
-T = 0.005                                   # the sample period
-w = np.linspace(0, np.pi / T, 10001)[1:-1]  # up to half the sample rate
-c = C.tf(2j / T * np.tan(w * T / 2))        # the program, if it uses Tustin's method
-ratio = np.sqrt(np.mean(np.abs(c / (1 + c * L(1j * w))) ** 2))
-```
-
-If `ratio` is too high, lower `Mn`. Once the design is almost an integrator, that hardly helps any more, but a lower `Ms` does. For 1/(s + 1)⁴ at 0.5 s, the ratio is 0.24 with `Mn=0.1` and still 0.20 with `Mn=0.02`. With `Ms=1.2` as well, it is 0.14.
+For random noise, use `noise` instead (Part 4).
 
 ### What it costs
 
-Less noise means more load error. These are the best designs for the motor, with the half-sample delay of a 5 ms period and peaks of at most 1.4:
+Less noise means more load error. These are the best designs for the motor with `T=0.005` and peaks of at most 1.4:
 
 | Mn (V/rad) | Mn times one encoder count | Jump in a program at 5 ms | Load error (rad·s/V) | Crossover (rad/s) | Filter pole over crossover |
 |---|---|---|---|---|---|
 | 2 | 6 mV | 6 mV | 1.61 | 16 | 2.7 |
-| 5 | 15 mV | 13 mV | 0.488 | 25 | 2.9 |
-| 16.3 | 50 mV | 38 mV | 0.114 | 41 | 3.6 |
-| 32 | 98 mV | 66 mV | 0.054 | 53 | 4.2 |
-| 56 | 172 mV | 100 mV | 0.030 | 64 | 5.0 |
+| 5 | 15 mV | 13 mV | 0.490 | 25 | 2.9 |
+| 16.3 | 50 mV | 38 mV | 0.115 | 41 | 3.6 |
+| 32 | 98 mV | 65 mV | 0.055 | 53 | 4.3 |
+| 56 | 172 mV | 99 mV | 0.032 | 63 | 5.2 |
 
 There are two reasons:
 
@@ -306,14 +317,14 @@ Under a strict limit the derivative part isn't worth its noise any more. Then th
 
 - **Slow errors.** Below the crossover the loop follows the measurement with its errors, whatever the controller is. What helps is a better sensor, or a crossover below those errors.
 - **Where the noise stops.** Mn counts all high frequencies alike. If the noise ends not far above the crossover, a controller designed for that noise can do better. On 21 plants with noise up to 12 times the crossover, a PIDF designed for exactly that noise had 8% less load error (median), and 20% less at best.
-- **Roll-off.** \|C·S\| levels off at Mn instead of falling, because the filter acts on the derivative only. A second-order filter on the whole measurement would make it fall. This package doesn't have one.
+- **Roll-off.** \|C·S\| levels off at Mn instead of falling, because the filter acts on the derivative only. A second-order filter on the whole measurement would make it fall. That is the other kind of PIDF that this package has ([Part 4](#the-filter-on-the-measurement)).
 
 ### Other measures in the literature
 
 | Measure | What to know |
 |---|---|
-| The ratio of the variances, σu²/σn² [5, eq. 3.7] | It is what you want to know, but you need the spectrum of the noise. |
-| The H2 norm of C·S [5, eq. 3.8] | It is the rms of the output for white noise without any limit in frequency. For a PIDF it is infinite, because \|C·S\| doesn't fall. It needs a controller with roll-off. |
+| The ratio of the variances, σu²/σn² [5, eq. 3.7] | It is what you want to know, but you need the spectrum of the noise. `noise` is its square root, for errors that are independent from sample to sample. |
+| The H2 norm of C·S [5, eq. 3.8] | It is the rms of the output for white noise without any limit in frequency. For a PIDF it is infinite, because \|C·S\| doesn't fall. It needs a controller with roll-off. `H2` limits it, for a PIDF with the filter on the measurement. |
 | The peak of \|C·S\| [5, eq. 3.10] | σu/σn is never above it, whatever the spectrum [13, eq. 24]. With integral action it is never below 1/\|L(0)\|, so on a plant without an integrator a strict limit can't be met. |
 | Mn [12] | It needs no spectrum, it is simple to compute, and you can read it as a jump. It leaves out the noise that passes through the integral part. |
 
@@ -339,7 +350,7 @@ Section 8.5's design, with its crossover at 50 rad/s, has Mn = 20.5. With `Mn=20
 
 ### A plant that doesn't limit the gain
 
-With `Mn` there is a best design even for the motor without any delay, because Mn bounds Kp and Kd/Tf, and the peaks bound Ki. But the real loop does have a delay. A design for the motor without the delay, with Mn = 16.3 and peaks of 1.4, has a peak of 1.65 on the motor with it. So the report has a note, and the advice of Part 2 stays: put the delay in the model. A plant with as many zeros as poles is refused, because there Ki has no bound.
+With `Mn` there is a best design even for the motor without any delay, because Mn bounds Kp and Kd/Tf, and the peaks bound Ki. But the real loop does have a delay. A design for the motor without the delay, with Mn = 16.3 and peaks of 1.4, has a peak of 1.65 on the motor with it. So the report has a note, and the advice of Part 2 stays: give the sample period. A plant with as many zeros as poles is refused, because there Ki has no bound.
 
 ### A limit that is too low
 
@@ -365,14 +376,183 @@ We also compared the search with a separate one that starts from random points a
 
 The script is [`validation/random_plants.py`](../validation/README.md#comparing-the-search-with-a-separate-one).
 
+# Part 4: a limit on random noise
+
+## How to use it
+
+`Mn` suits errors that come in steps. If your measurement has random noise, as an analog sensor does, use `noise` in the same way. Design without it first.
+
+1. **Read the report.** For the motor of section 8.5, `pidtune(L, "PIDF", T=0.005)` reports: "Random noise: its rms in the output is 12 times that in the measurement, at T = 0.005 s". If the measurement's noise has an rms of 1 mrad, the output's has an rms of 12 mV.
+2. **If that is too much, ask for less.** `pidtune(L, "PIDF", T=0.005, noise=6)` finds the best design with at most 6 times.
+3. **See what it costs.** The load error rises from 0.234 to 0.363.
+4. **Try the other filter.** With `filter="measurement"` as well, the load error is only 0.306 for the same noise.
+
+**The other filter changes the controller's formula**, so don't put its gains into the formula of the first one:
+
+| `C.filter` | Controller |
+|---|---|
+| `"derivative"` (the default) | Kp + Ki/s + Kd·s/(Tf·s + 1) |
+| `"measurement"` | (Kp + Ki/s + Kd·s)/(Tf²·s²/2 + Tf·s + 1) |
+
+`print(C)` says which one it is, and `C.tf` is right for both.
+
+The rest of Part 4 is the theory.
+
+## The random noise of a program
+
+Assume that the measurement's errors are independent from sample to sample, with the rms σn. They contain all frequencies up to half the sample rate in equal parts. The loop multiplies each part by \|C·S\|, so the rms of the output's noise is σu with
+
+```
+(σu/σn)² = (1/π) ∫ |C S|² dθ        for θ from 0 to π
+```
+
+where θ = ωT, and C and S are those of the sampled loop. `C.noise` is σu/σn. It is the exact value for the program, not an estimate from the continuous design. The tests compare it with a simulation. (`noise_ratio()`)
+
+It leaves out three things:
+
+- Errors that aren't independent from sample to sample. An analog filter before the converter makes neighboring samples alike.
+- The noise of the encoder's counts. Those errors depend on the motion. Use `Mn` for them.
+- The limits and the resolution of the program's own output.
+
+### How the program is analyzed
+
+Tustin's method replaces s by (2/T)(z − 1)/(z + 1). Call that expression w. Written in w instead of z, the program's controller is C itself, with w for s. The plant with its held input and its samples becomes another continuous plant in w, with as many poles as L. (`Program`)
+
+So the tests for a continuous loop work for the program too: its poles, its peaks, its margins. The frequency w on this axis stands for the true frequency θ/T with w·T/2 = tan(θ/2).
+
+## The H2 norm
+
+Most papers limit another number, the H2 norm of C·S:
+
+```
+‖C S‖² = (1/π) ∫ |C S|² dω        for ω from 0 to ∞
+```
+
+Garpinger [5, eq. 3.12 and paper IV, eq. 13] looks for the least load error under that limit, and Soltesz, Grimholt and Skogestad [13, sec. 4.2] do too. It is the rms of the output for white noise with a spectral density of 1. It needs no sample period, but it is hard to read as a number: for the motor its unit is V/rad times √(rad/s).
+
+`pidtune(L, "PIDF", H2=1.6, filter="measurement")` limits it, and `C.H2` is its value. Use it to compare a design with published ones. (`h2_norm()`)
+
+The two numbers are the same integral, with two different weights. For a program that samples fast compared with the controller's filter, √T·H2 is about `noise`. These are 180 designs with the filter on the measurement:
+
+| Filter time Tf over T | Designs | √T·H2 over `noise` |
+|---|---|---|
+| above 5 | 59 | 0.99 to 1.10 |
+| 2 to 5 | 42 | 1.02 to 1.26 |
+| 1 to 2 | 27 | 1.10 to 1.48 |
+| 0.5 to 1 | 23 | 1.05 to 2.04 |
+| below 0.5 | 29 | 1.4 to 45,000 |
+
+So with a fast filter, H2 counts much noise that the program never sees. Use `noise` for a program.
+
+H2 is infinite for a PI or a PIDF of the first kind, because their \|C·S\| doesn't fall at high frequency. A program has no such problem: it has no frequencies above half its sample rate.
+
+## The filter on the measurement
+
+The first kind of PIDF filters only the derivative part. The second filters the whole measurement with
+
+```
+F(s) = 1/(Tf² s²/2 + Tf s + 1)                               [5, paper IV, eq. 4; 14, eq. 3]
+```
+
+Its two poles have a damping ratio of 1/√2, the lowest for which F amplifies nothing [5, paper IV, p. 126]. At high frequency the controller's gain falls instead of staying at Mn. These are the programs of the two designs for the motor with `noise=6`. Half the sample rate is 628 rad/s.
+
+| Frequency (rad/s) | \|C·S\|, filter on the derivative | \|C·S\|, filter on the measurement |
+|---|---|---|
+| 1 | 0.003 | 0.003 |
+| 30 | 2.7 | 2.6 |
+| 100 | 5.9 | 9.9 |
+| 200 | 6.2 | 9.1 |
+| 300 | 6.3 | 5.8 |
+| 600 | 6.3 | 0.39 |
+
+The second design lets more noise through near 100 rad/s, and much less near half the sample rate.
+
+### When it helps
+
+We designed both kinds at the same `noise`, for 12 plants. The limits were 2, 1 and 0.3 times the noise of the design without one. The table shows the load error of the second kind over that of the first, as the median and the range:
+
+| Sample rate over the crossover without a limit | 2 times the noise | The same noise | 0.3 times the noise |
+|---|---|---|---|
+| 12 | 1.01 (0.96 to 1.03) | 1.02 (0.88 to 1.05) | 0.93 (0.61 to 1.04) |
+| 30 | 0.99 (0.88 to 1.03) | 0.99 (0.79 to 1.01) | 0.92 (0.48 to 1.00) |
+| 80 | 0.98 (0.74 to 1.06) | 0.94 (0.65 to 1.01) | 0.88 (0.35 to 1.00) |
+| 200 | 0.94 (0.58 to 1.03) | 0.87 (0.50 to 1.02) | 0.78 (0.26 to 1.00) |
+| 800 | 0.87 (0.39 to 1.02) | 0.79 (0.31 to 1.02) | 0.61 (0.19 to 0.83) |
+
+- **It helps against random noise if the program samples fast**, or if the limit is strict. The noise is spread over all frequencies up to half the sample rate, and the second kind removes most of it above the crossover.
+- **With slow sampling there is little to gain.** The frequencies that it would remove aren't there.
+- **Its jumps are usually larger at the same random noise**: 1 to 4 times those of the first kind (medians of the 15 groups in the table). For an encoder, the first kind with `Mn` is the natural choice.
+
+The script is [`validation/measurement_filter.py`](../validation/README.md#comparing-the-two-filters).
+
+## What it costs
+
+These are the best designs for the motor at 5 ms, with peaks of at most 1.4:
+
+| `noise` | Load error, filter on the derivative | Load error, filter on the measurement | Jump, derivative | Jump, measurement |
+|---|---|---|---|---|
+| 1 | 3.94 | 2.24 | 0.96 | 1.4 |
+| 2 | 1.56 | 1.04 | 1.9 | 2.4 |
+| 4 | 0.618 | 0.481 | 3.6 | 4.3 |
+| 6 | 0.363 | 0.306 | 5.3 | 6.3 |
+| 10 | 0.189 | 0.174 | 8.6 | 9.6 |
+| 20 | 0.0803 | 0.0819 | 16 | 15 |
+| 30 | 0.0500 | 0.0532 | 23 | 18 |
+
+Sampling faster also lowers the load error for the same `noise`, if each sample has the same noise. With the filter on the measurement and `noise=6`, it is 0.51 at 10 ms, 0.31 at 5 ms, 0.17 at 2 ms and 0.11 at 1 ms.
+
+## The method
+
+The search is that of Part 3: over Ti, Td and Tf, with the allowed gains found for each. Three things differ.
+
+- **The gain has no simple cap.** The noise depends on the whole loop, so for each Ti, Td and Tf the code looks for the highest gain in the allowed range that meets the limit.
+- **Starts that differ only in a fast filter count as one.** If the noise is far below its limit, all fast filters give nearly the same design, and they would crowd out the starts with a slow filter. For one plant with a light resonance that made the load error 16% higher.
+- **With the filter on the measurement, each light resonance of the plant has its own starts.** Their filter is about as slow as the resonance. It turns the loop's phase there so far that the resonance does no harm, and that often allows more gain. Without these starts, the load error for four of our 240 random plants was 6% to 61% higher.
+
+`noise` and `H2` limit the gain for any plant, also for one with as many zeros as poles. So no plant is refused for lack of a limit.
+
+### Comparison with published designs
+
+Table 1 of [5, paper IV] lists three designs for 1/(s + 1)⁴ with peaks of 1.4 and the filter on the measurement. We asked for the same H2 norm:
+
+| H2 norm of the published gains | Their load error | Ours |
+|---|---|---|
+| 3.30 | 3.47 | 3.42 |
+| 1.60 | 4.11 | 4.02 |
+| 0.703 | 5.38 | 5.18 |
+
+Our formulas give the published load errors and norms for the published gains, within 1%. The gains are printed with two or three digits.
+
+We couldn't use Table 1 of [13]. With its printed gains the peaks are 1.7 to 2.4, not 1.4 as the paper asks.
+
+### Comparison with a separate search
+
+We compared the search with the separate one of Part 3 again, on the same kind of random plants, each with a random limit:
+
+| Limit | Filter on the | Plants | Designs | The separate search was better by more than 1% |
+|---|---|---|---|---|
+| `noise` | derivative | 240 | 229 | 3 |
+| `noise` | measurement | 240 | 229 | 1 |
+| `H2` | measurement | 240 | 227 | 0 |
+| `noise` | measurement | 240 others | 223 | 1 |
+
+- Every design is stable, and the limits hold within 0.2%. Where there is no design, the separate search found none either.
+- The first three rows use the same 240 plants. We improved the search after it did badly on some of them: that is where the starts beside light resonances come from. So the last row has 240 plants that we hadn't tried before.
+- In the first three rows, one unstable plant accounts for two of the four cases. There the separate design has a third of the load error, but its peak is 0.2% above the limit. With that limit our search finds the same design. So close to the lowest possible peak, the load error depends very strongly on the limit.
+- For another unstable plant the load error was 36% lower, and 12% lower when both had the same limits. For the last one, with a notch, it was 1% lower.
+- Among the new plants, the one case has a zero in the right half-plane. Our search returned a PI, and the separate one found a PIDF with 12% less load error. Its filter is about as slow as the loop itself, and none of our search's starts leads there.
+
+The script is [`validation/random_plants.py`](../validation/README.md#comparing-the-search-with-a-separate-one).
+
 # Limits
 
-- The plant must be continuous-time, with one input and one output. Replace a delay with a Padé approximation (`control.pade`).
+- The plant must be continuous-time, with one input and one output. Replace a delay with a Padé approximation (`control.pade`). For the delay of the sampling, `T` does that.
+- `T` describes a program that converts C with Tustin's method and holds its output between samples. A `"PID"` without a filter can't run that way: it would have a pole at z = −1. Ask for a `"PIDF"`.
 - Both modes design for load disturbances and robustness. The response to a step in the reference can overshoot.
 - It refuses a plant with a pole on the imaginary axis (other than s = 0) or to its right that one of its own zeros cancels. No controller can make that loop stable.
 - Pass a state-space model as it is. Converting it with `control.tf` first can lose accuracy, above all for a plant with a low gain.
 - Only designs with positive gains are considered. For a plant with a negative gain, tune −L and change the sign of the gains.
-- Without `wc`, a PI takes less than a second and a PIDF a few seconds. A plant with several light resonances, or a very sharp one (a damping ratio of 0.001, say), can take 10 seconds or more, and up to about 30 with `Mn`.
+- Without `wc`, a PI takes less than a second and a PIDF a few seconds. A plant with several light resonances, or a very sharp one (a damping ratio of 0.001, say), can take 10 seconds or more, and up to about a minute with a limit on the noise, above all if there is no design and the error has to say which limit works.
 
 MATLAB's `pidtune()` uses a different method, described in US patents 8,467,888 and 9,886,008. This package doesn't implement it, so its PID and PIDF gains differ from MATLAB's.
 
@@ -391,3 +571,4 @@ MATLAB's `pidtune()` uses a different method, described in US patents 8,467,888 
 11. Garpinger, O. (2015). [*Optimal PI and PID Parameters for a Batch of Benchmark Process Models Representative for the Process Industry*](https://lup.lub.lu.se/search/files/3206187/7792239.pdf). Report TFRT-7645, Lund University.
 12. Šekara, T. B. & Mataušek, M. R. (2012). [PID controller tuning based on the classification of stable, integrating and unstable processes in a parameter plane](https://cdn.intechopen.com/pdfs/37947/InTech-Pid_controller_tuning_based_on_the_classification_of_stable_integrating_and_unstable_processes_in_a_parameter_plane.pdf). Chapter 6 of *Frontiers in Advanced Control Systems*, InTech.
 13. Soltesz, K., Grimholt, C. & Skogestad, S. (2017). [Simultaneous design of proportional–integral–derivative controller and measurement filter by optimisation](https://lup.lub.lu.se/search/files/16435311/soltesz16.pdf). *IET Control Theory & Applications* 11(3), 341–348. [doi:10.1049/iet-cta.2016.0297](https://doi.org/10.1049/iet-cta.2016.0297)
+14. Romero Segovia, V., Hägglund, T. & Åström, K. J. (2014). [Design of measurement noise filters for PID control](https://skoge.folk.ntnu.no/prost/proceedings/ifac2014/media/files/1486.pdf). *IFAC Proceedings Volumes* 47(3), 8359–8364. [doi:10.3182/20140824-6-ZA-1003.01486](https://doi.org/10.3182/20140824-6-ZA-1003.01486)
