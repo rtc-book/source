@@ -148,7 +148,7 @@ def program_jump(C: PID, T: float) -> float:
     up to there, and goes on from there for as long as the error lasts. A filter
     that is fast for the sample period lets less through than :attr:`PID.jump`.
     """
-    if not C.Kd:
+    if not C.Kd and C.filter != "measurement":
         return abs(C.Kp + C.Ki * T / 2)
     if not C.Tf:
         return 2 * abs(C.Kd) / T + abs(C.Kp) + abs(C.Ki) * T / 2  # Tustin's derivative alternates between +-2 Kd/T

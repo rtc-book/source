@@ -951,6 +951,10 @@ class _Search:
         return ratio < np.log(self.most_ratio) and logs[0] + max(0.0, ratio / 2) > np.log(1e-3 / self.fastest)
 
     def _found(self, kind, shape) -> _Found | None:
+        if self.filter == "measurement" and kind == "pidf":
+            # The best design can be a PI with a filtered measurement. Then nothing stops the derivative time
+            # from shrinking until the analysis overflows. This much of it makes no difference to the loop.
+            shape = (*shape[:2], max(shape[2], 1e-6 * shape[3]), shape[3])
         error, x = self.best(shape)
         if not np.isfinite(error):
             return None

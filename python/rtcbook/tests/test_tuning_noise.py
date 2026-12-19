@@ -101,6 +101,15 @@ def test_largest_output_with_a_filter_that_is_very_slow_for_the_program():
     assert at == pytest.approx([at[0]] * 4, rel=2e-3) and at[0] > 3 * C.jump
 
 
+@pytest.mark.parametrize("T", [5e-3, 0.5])
+def test_largest_output_of_a_pi_with_a_filtered_measurement(T):
+    C = PID(2, 0.3, 0, 1.0, "pidf", filter="measurement")
+    y = ct.step_response(ct.sample_system(C.tf, T, "tustin"), np.arange(int(8 / T)) * T).outputs
+    proportional = ct.step_response(ct.sample_system(ct.tf([2], [0.5, 1, 1]), T, "tustin"), np.arange(int(8 / T)) * T).outputs
+    assert program_jump(C, T) == pytest.approx(y[np.argmax(proportional)], rel=1e-6)
+    assert C.jump == pytest.approx(np.max(proportional), rel=0.01)
+
+
 def test_second_form_in_a_header(tmp_path):
     """It has one more pole, so it takes two biquads."""
     D = ct.sample_system(MEASUREMENT.tf, 5e-3, "tustin")

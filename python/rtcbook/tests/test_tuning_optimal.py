@@ -550,6 +550,17 @@ def test_limit_on_random_noise_that_does_not_matter():
     assert load_error(C, P) <= 1.002 * load_error(least_error(P, "pidf", 1.2, Mn=1e3), P)
 
 
+def test_best_design_without_a_derivative_part():
+    """A PI with a filtered measurement is best here, and the derivative gain
+    must not shrink until the analysis of the loop overflows."""
+    L, T = ct.tf([1, 0.325, 1.283], [1, 0.315, 87.8]) / ((S + 1.84) * (S + 0.204)) * ct.tf(*ct.pade(0.72, 3)), 0.11
+    P, program = L * hold_delay(T), Program(L, T)
+    C = least_error(P, "pidf", 1.4, random=RandomNoise(1e3, program), filter="measurement")
+    assert C.kind == "pidf" and C.Kd >= 0.99e-6 * C.Tf * C.Kp
+    check = check_loop(C, program.plant(1 / T), 1 / T)
+    assert check.stable and max(check.Ms, check.Mt) <= 1.4 * 1.005
+
+
 @pytest.mark.parametrize("zeta, w0, pole, strict, loose", [(0.0464, 2.3, 0.542, 0.25, 10.0), (0.05, 3.4, 1.1, 1.0, 5.0)])
 def test_slow_filter_beside_a_light_resonance(zeta, w0, pole, strict, loose):
     """The best filter on the measurement is about as slow as the resonance. A
