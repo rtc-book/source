@@ -13,7 +13,7 @@ import numpy as np
 from .controllers import PID
 from .designs import equal_zeros, fixed_ratios, integrator, phase_needed, pi
 from .margins import LoopCheck, as_tf, cancelled_pole, check_loop, vanishes
-from .optimal import _sizes, least_error, least_peak, limits_gain, load_error
+from .optimal import _sizes, least_error, least_noise, least_peak, limits_gain, load_error
 from .references import REFERENCES
 from .result import TunedPID, _a
 
@@ -25,6 +25,9 @@ _DEFAULT_PEAK = 1.4  # Garpinger (2015) uses it as the standard limit
 _MAX_LEAD = 50.0  # degrees; Åström (2002), chapter 6
 _MARGIN_TOLERANCE = 1e-6  # degrees
 _PEAK_TOLERANCE = 1.005
+_FILTER_RATIO = 3.0  # the filter pole over the crossover
+_DELAY = ("such as the delay of its sampling. Include that in L, for example "
+          "L * control.tf(*control.pade(T / 2, 3)) for a sample period T")
 _NEGATE = "If L's gain is meant to be negative, tune -L and negate the gains."
 
 
@@ -138,7 +141,7 @@ def _root(p: complex) -> str:
     return f"{p.real:.4g} ± {abs(p.imag):.4g}j"
 
 
-def pidtune(L, kind, wc=None, pm=None, *, Ms=None, placement=None, integral_ratio=None, filter_ratio=3.0):
+def pidtune(L, kind, wc=None, pm=None, *, Ms=None, Mn=None, placement=None, integral_ratio=None, filter_ratio=None):
     """Design a PI, PID or PIDF controller by published methods.
 
     There are two ways to say what you want:
@@ -148,7 +151,8 @@ def pidtune(L, kind, wc=None, pm=None, *, Ms=None, placement=None, integral_rati
     - **Without one**, the controller has the least load error that a robust
       loop allows: the least integrated absolute error (IAE) after a unit step
       at the input of ``L``, with the peaks of the sensitivity functions S and
-      T at most ``Ms``.
+      T at most ``Ms``. You can also limit how much measurement noise reaches
+      the controller's output, with ``Mn``.
 
     If the type asked for can't do that, or does it no better than a simpler
     one, the simpler one is returned, with a warning. If none can, the error
@@ -172,6 +176,13 @@ def pidtune(L, kind, wc=None, pm=None, *, Ms=None, placement=None, integral_rati
         Only without ``wc``: the limit on the peaks of S and T, above 1 and at
         most 2. The default is 1.4. A higher limit gives a faster loop that is
         less robust.
+    Mn : float, optional
+        Only without ``wc``, and not for a PID, which has no filter: the limit
+        on the controller's gain at high frequency, ``Kp + Kd/Tf``. That is how
+        far the output jumps when the measurement jumps by 1. To choose it,
+        divide the largest jump you accept in the output by the size of the
+        sudden errors in the measurement, such as one encoder step. With a
+        limit, the search also finds the best filter.
     placement : {"equal-zeros", "fixed-ratios"}, optional
         Only with ``wc``: how a PID or PIDF uses the one parameter that the
         crossover and the margin leave free. ``"equal-zeros"``, the default, is
@@ -182,14 +193,15 @@ def pidtune(L, kind, wc=None, pm=None, *, Ms=None, placement=None, integral_rati
         Only for ``"fixed-ratios"``, where the default is 10.
     filter_ratio : float, optional
         Puts the PIDF's filter pole at ``filter_ratio`` times the crossover,
-        in both cases.
+        with or without ``wc``. The default is 3. Leave it out with ``Mn``.
 
     Returns
     -------
     TunedPID
         The gains ``Kp``, ``Ki``, ``Kd`` and ``Tf``, the type returned
-        (``kind``), the transfer function (``tf``), the margins, peaks and load
-        error (``iae``) achieved, and a ``report()`` that explains the design.
+        (``kind``), the transfer function (``tf``), the margins, peaks, load
+        error (``iae``) and gain at high frequency (``Mn``) achieved, and a
+        ``report()`` that explains the design.
 
     Raises
     ------
@@ -218,7 +230,13 @@ def pidtune(L, kind, wc=None, pm=None, *, Ms=None, placement=None, integral_rati
     A PIDF takes a few seconds, or 10 seconds or more for a plant with a very
     sharp resonance or several light ones. For a simple enough plant a higher
     gain is always better, such as a PIDF's for a motor without any delay. Then
-    the error asks for a delay or a ``wc``.
+    the error asks for a delay, an ``Mn`` or a ``wc``.
+
+    ``Mn`` is the measure of noise of Šekara & Mataušek (2012). It counts all
+    frequencies alike, so it suits errors that change from one sample to the
+    next, such as the steps of an encoder. It says nothing about slow errors,
+    which no controller can tell from motion of the plant. The method note
+    (docs/pid-tuning.md in the source) has a primer.
 
     References
     ----------
@@ -235,6 +253,10 @@ def pidtune(L, kind, wc=None, pm=None, *, Ms=None, placement=None, integral_rati
        design. IFAC Proceedings Volumes 41(2), 6416-6421.
     .. [6] Garpinger, O. (2009). Design of Robust PID Controllers with
        Constrained Control Signal Activity. Licentiate thesis, Lund University.
+    .. [7] Šekara, T. B. & Mataušek, M. R. (2012). PID controller tuning based
+       on the classification of stable, integrating and unstable processes in a
+       parameter plane. Chapter 6 of Frontiers in Advanced Control Systems,
+       InTech.
 
     Examples
     --------
@@ -252,6 +274,12 @@ def pidtune(L, kind, wc=None, pm=None, *, Ms=None, placement=None, integral_rati
     >>> C = rtcbook.pidtune(L, "PID")
     >>> print(f"{C.Kp:.2f} {C.Ki:.2f} {C.Ms:.2f} {C.iae:.2f}")
     1.33 0.63 1.40 2.14
+
+    With a limit on the noise:
+
+    >>> C = rtcbook.pidtune(L, "PIDF", Mn=5)
+    >>> print(f"{C.Mn:.2f} {C.Ms:.2f} {C.iae:.2f}")
+    5.00 1.40 2.80
     """
     kind = str(kind).lower()
     if kind not in ("pi", "pid", "pidf"):
@@ -263,6 +291,17 @@ def pidtune(L, kind, wc=None, pm=None, *, Ms=None, placement=None, integral_rati
                          "(control.tf, control.ss)")
     if not ct.isctime(L, strict=False):
         raise ValueError("pidtune designs continuous-time controllers; L is discrete")
+    if Mn is not None:
+        if wc is not None:
+            raise ValueError("Mn applies only without wc; for a given crossover, C.Mn tells what came out")
+        if filter_ratio is not None:
+            raise ValueError("With Mn, the search finds the filter, so leave out filter_ratio")
+        if kind == "pid":
+            raise ValueError("Mn can't limit a PID without a filter. Ask for a PIDF")
+        if not (np.isfinite(Mn) and Mn > 0):
+            raise ValueError("Mn must be a finite number > 0")
+        Mn = float(Mn)
+    filter_ratio = _FILTER_RATIO if filter_ratio is None else filter_ratio
     if not (np.isfinite(filter_ratio) and filter_ratio > 0):
         raise ValueError("filter_ratio must be a finite number > 0")
 
@@ -273,7 +312,7 @@ def pidtune(L, kind, wc=None, pm=None, *, Ms=None, placement=None, integral_rati
         Ms = _DEFAULT_PEAK if Ms is None else float(Ms)
         if not 1 < Ms <= _MAX_PEAK:
             raise ValueError(f"Ms must be above 1 and at most {_MAX_PEAK:g}")
-        design, alerts = _least_load_error(L, kind, Ms, float(filter_ratio))
+        design, alerts = _least_load_error(L, kind, Ms, float(filter_ratio), Mn)
     else:
         if Ms is not None:
             raise ValueError("Ms applies only without wc; for a given crossover, choose the phase margin pm")
@@ -344,15 +383,17 @@ def _at_crossover(L, kind, wc, pm, placement, integral_ratio, filter_ratio) -> t
         iae=load_error(C, plant)), alerts
 
 
-def _least_load_error(L, kind, Ms, filter_ratio) -> tuple[TunedPID, list[str]]:
+def _least_load_error(L, kind, Ms, filter_ratio, Mn) -> tuple[TunedPID, list[str]]:
     """The design with the least load error, with its warnings."""
     middle = float(np.exp(np.mean(np.log(_sizes(L.poles())))))
     plant = _plant(L, middle)
-    if not limits_gain(plant, kind, Ms, filter_ratio):
-        raise ValueError(_no_limit(plant, kind))
-    C = least_error(plant, kind, Ms, filter_ratio)
+    if not limits_gain(plant, kind, Ms, filter_ratio, Mn):
+        raise ValueError(_no_limit(plant, kind, Mn))
+    C = least_error(plant, kind, Ms, filter_ratio, Mn)
     if C is None:
-        raise ValueError(_nothing_robust(plant, kind, Ms, filter_ratio))
+        lowest = np.inf if Mn is None else least_noise(plant, kind, Ms)
+        raise ValueError(_nothing_robust(plant, kind, Ms, filter_ratio) if lowest == np.inf else
+                         _too_quiet(kind, Ms, Mn, lowest))
 
     # Judge it with a model that is accurate at the crossover that resulted.
     wc = max((w for w, _ in check_loop(C, plant, middle).crossovers), default=middle)
@@ -364,29 +405,52 @@ def _least_load_error(L, kind, Ms, filter_ratio) -> tuple[TunedPID, list[str]]:
     alerts = []
     if C.kind != kind:
         alerts.append(f"found no {kind.upper()} with less load error than {_a(C.kind)}, so this is {_a(C.kind)}")
+    notes = []
+    if Mn is not None and not limits_gain(plant, kind, Ms):
+        notes.append(f"L itself doesn't limit the gain, only Mn does. A real loop has a limit, {_DELAY}")
     cite = REFERENCES["garpinger2008"], REFERENCES["garpinger2009"]
+    method = "least IAE with the Nyquist curve outside the Ms and Mt circles"
+    citation = f"{cite[0].short}; {cite[1].short}, chapter 4"
+    references = (*cite, REFERENCES["astrom1998"])
+    if Mn is not None:
+        if C.kind != "i":
+            method += f" and {'Kp + Kd/Tf' if C.kind == 'pidf' else 'Kp'} at most {Mn:g}"
+        method += ", filter found by the search" if C.kind == "pidf" else ""
+        more = REFERENCES["sekara2012"], REFERENCES["garpinger2015"]
+        citation += f"; {more[0].short}, eq. 4; {more[1].short}, eq. 3.12"
+        references += more
+    elif C.kind == "pidf":
+        method += f", filter pole at {filter_ratio:g} wc"
     return TunedPID(
         C.Kp, C.Ki, C.Kd, C.Tf, C.kind, requested=kind, wc=max((w for w, _ in check.crossovers), default=wc),
-        target_margin=None, placement=None, phase_needed=None, check=check,
-        method="least IAE with the Nyquist curve outside the Ms and Mt circles"
-               + (f", filter pole at {filter_ratio:g} wc" if C.kind == "pidf" else ""),
-        citation=f"{cite[0].short}; {cite[1].short}, chapter 4",
-        references=(*cite, REFERENCES["astrom1998"]), notes=tuple(alerts),
-        iae=load_error(C, plant), Ms_limit=Ms), alerts
+        target_margin=None, placement=None, phase_needed=None, check=check, method=method, citation=citation,
+        references=references, notes=tuple(alerts + notes), iae=load_error(C, plant), Ms_limit=Ms, Mn_limit=Mn), alerts
 
 
-def _no_limit(plant, kind) -> str:
+def _no_limit(plant, kind, Mn) -> str:
     """The message for a plant that doesn't limit the gain."""
     num, den = _polynomials(plant)
     if np.trim_zeros(num, "f")[0] / np.trim_zeros(den, "f")[0] < 0:
         # All zeros are in the left half-plane, so this is also the sign of the loop's last coefficient.
         return f"no {kind.upper()} controller makes the closed loop stable, because L's gain is negative. {_NEGATE}"
     message = (f"L doesn't limit the gain of {_a(kind)}: a higher gain always gives less load error, so no design is the "
-               f"best. A real loop has a limit, such as the delay of its sampling. Include that in L, for example "
-               f"L * control.tf(*control.pade(T / 2, 3)) for a sample period T, or give a wc")
+               f"best. A real loop has a limit, {_DELAY}")
+    if Mn is not None:
+        return message + ". Mn can't replace it here, because L has as many zeros as poles."
+    # A limit on the noise is enough, unless it leaves the integral gain free.
+    enough = kind != "pid" and limits_gain(plant, kind, _DEFAULT_PEAK, Mn=1.0)
+    message += f". Otherwise, give {'an Mn or ' if enough else ''}a wc"
     if kind != "pi" and limits_gain(plant, "pi", _DEFAULT_PEAK):
         message += ", or ask for a PI"
     return message + "."
+
+
+def _too_quiet(kind, Ms, Mn, lowest) -> str:
+    """The message for when only a higher limit on the noise has a design."""
+    digits = 2 - int(np.floor(np.log10(lowest)))
+    needed = np.ceil(1.02 * lowest * 10.0**digits) / 10.0**digits
+    return (f"found no {kind.upper()} controller that keeps the peaks of S and T at or below {Ms:g} with an Mn of at most "
+            f"{Mn:g}. The lowest Mn found is {lowest:.3g}, so try Mn={needed:.6g} or more. A higher Ms may also help.")
 
 
 def _nothing_robust(plant, kind, Ms, filter_ratio) -> str:

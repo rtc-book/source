@@ -43,6 +43,9 @@ class TunedPID(PID):
         The limit on the peaks of S and T, if the design has no given
         crossover. Then ``target_margin``, ``placement`` and
         ``phase_needed`` are ``None``; otherwise this is.
+    Mn_limit : float or None
+        The limit on ``Mn``, the controller's gain at high frequency, if one
+        was asked for.
     """
 
     requested: str
@@ -57,6 +60,7 @@ class TunedPID(PID):
     notes: tuple[str, ...]
     iae: float
     Ms_limit: float | None = None
+    Mn_limit: float | None = None
 
     @property
     def phase_margin(self) -> float:
@@ -100,7 +104,8 @@ class TunedPID(PID):
         achieved = (f"rossover {self.wc:.4g} rad/s, phase margin {self.phase_margin:.1f}°, "
                     f"Ms {self.Ms:.2f}, Mt {self.Mt:.2f}, {'stable' if self.stable else 'unstable'}")
         if self.phase_needed is None:
-            lines = [f"Asked for {_a(self.requested)} with peaks of S and T of at most {self.Ms_limit:g}, "
+            noise = "" if self.Mn_limit is None else f" and an Mn of at most {self.Mn_limit:g}"
+            lines = [f"Asked for {_a(self.requested)} with peaks of S and T of at most {self.Ms_limit:g}{noise}, "
                      f"got {_a(self.kind)}.",
                      f"Load error (IAE) {self.iae:.4g}, c{achieved}"]
         else:
@@ -112,7 +117,7 @@ class TunedPID(PID):
         others = [(w, m) for w, m in self.crossovers if abs(w / self.wc - 1) > 1e-6]
         if others:
             lines.append("Other crossovers: " + ", ".join(f"{w:.4g} rad/s (margin {m:.1f}°)" for w, m in others))
-        lines.append(_limits(self.gain_up, self.gain_down))
+        lines += [_limits(self.gain_up, self.gain_down), f"Fast noise: {_noise(self.Mn)}"]
         lines += [f"Note: {note}" for note in self.notes]
         lines += [f"Method: {self.method}", f"Sources: {self.citation}"]
         return "\n".join(lines)
@@ -121,6 +126,15 @@ class TunedPID(PID):
 def _a(kind: str) -> str:
     """The kind with its article: "a PIDF", "an integrator"."""
     return "an integrator" if kind == "i" else f"a {kind.upper()}"
+
+
+def _noise(Mn: float) -> str:
+    """What a sudden measurement error does to the controller's output."""
+    if Mn == 0:
+        return "an integrator doesn't pass it on (Mn is 0)"
+    if Mn == float("inf"):
+        return "without a filter, nothing limits how far it moves the output"
+    return f"a sudden measurement error of 1 moves the output by {Mn:.3g} (Mn)"
 
 
 def _limits(up: float, down: float) -> str:

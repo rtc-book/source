@@ -60,6 +60,14 @@ REFERENCES: dict[str, Reference] = {
         "Åström, K. J. & Panagopoulos, H. & Hägglund, T.", 1998,
         "Design of PI controllers based on non-convex optimization",
         "Automatica 34(5), 585-601", "https://doi.org/10.1016/S0005-1098(98)00011-9"),
+    # The limit on the measurement noise
+    "sekara2012": Reference(
+        "Šekara, T. B. & Mataušek, M. R.", 2012,
+        "PID controller tuning based on the classification of stable, integrating and unstable processes in a "
+        "parameter plane",
+        "Chapter 6 of Frontiers in Advanced Control Systems, InTech",
+        "https://cdn.intechopen.com/pdfs/37947/InTech-Pid_controller_tuning_based_on_the_classification_of_stable_"
+        "integrating_and_unstable_processes_in_a_parameter_plane.pdf"),
     # Limits and robustness
     "astrom2002": Reference(
         "Åström, K. J.", 2002,

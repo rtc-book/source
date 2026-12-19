@@ -9,7 +9,7 @@ from plants import CASES, PLANTS
 
 import rtcbook
 from rtcbook import PID, parameters, pidtune
-from rtcbook.tuning import TunedPID, load_error, tune
+from rtcbook.tuning import TunedPID, check_loop, load_error, tune
 
 
 def quiet(*args, **kwargs):
@@ -331,6 +331,7 @@ def test_report(motor):
 Asked for a PIDF, got a PIDF: the controller must add 59.4° at 50 rad/s.
 Crossover 50 rad/s, phase margin 60.0°, Ms 1.25, Mt 1.19, stable
 The loop goes unstable if its gain falls by a factor of 22.2.
+Fast noise: a sudden measurement error of 1 moves the output by 20.5 (Mn)
 Note: Åström (2002) gives about 50° as the most lead to expect from derivative action, \
 and this needs 59.4°; watch the measurement noise
 Method: two equal zeros (Ti = 4 Td), filter pole at 3 wc
@@ -418,6 +419,7 @@ def test_report_without_a_crossover():
 Asked for a PID with peaks of S and T of at most 1.4, got a PID.
 Load error (IAE) 2.136, crossover 0.4538 rad/s, phase margin 58.8°, Ms 1.40, Mt 1.11, stable
 The loop goes unstable if its gain rises by a factor of 5.91.
+Fast noise: without a filter, nothing limits how far it moves the output
 Method: least IAE with the Nyquist curve outside the Ms and Mt circles
 Sources: Garpinger & Hägglund (2008); Garpinger (2009), chapter 4"""
     assert "Ms circles, filter pole at 3 wc" not in C.report()
@@ -442,19 +444,27 @@ def test_arguments_of_the_two_modes(motor):
         ({"Ms": 2.1}, "Ms must be above 1 and at most 2"),
         ({"Ms": np.nan}, "Ms must be above 1 and at most 2"),
         ({"filter_ratio": 0}, "filter_ratio must be a finite number > 0"),
+        ({"wc": 50.0, "Mn": 10.0}, "Mn applies only without wc"),
+        ({"Mn": 10.0, "filter_ratio": 5.0}, "With Mn, the search finds the filter, so leave out filter_ratio"),
+        ({"Mn": 0.0}, "Mn must be a finite number > 0"),
+        ({"Mn": -1.0}, "Mn must be a finite number > 0"),
+        ({"Mn": np.inf}, "Mn must be a finite number > 0"),
+        ({"Mn": np.nan}, "Mn must be a finite number > 0"),
     ]:
         with pytest.raises(ValueError, match=message):
             pidtune(motor, "PIDF", **options)
 
 
 def test_motor_needs_its_delay(motor):
-    for kind in ("PID", "PIDF"):
-        with pytest.raises(ValueError, match=f"L doesn't limit the gain of a {kind}: .*delay of its sampling.*give a wc, "
-                                             "or ask for a PI"):
+    for kind, options in (("PID", "a wc"), ("PIDF", "an Mn or a wc")):
+        with pytest.raises(ValueError, match=f"L doesn't limit the gain of a {kind}: .*delay of its sampling.*"
+                                             f"Otherwise, give {options}, or ask for a PI"):
             pidtune(motor, kind)
     assert pidtune(motor, "PI").kind == "pi"
-    with pytest.raises(ValueError, match=r"or give a wc\.$"):
+    with pytest.raises(ValueError, match=r"give an Mn or a wc\.$"):
         pidtune(PLANTS["lag1"][0], "PI")
+    with pytest.raises(ValueError, match=r"Otherwise, give a wc\.$"):  # as many zeros as poles
+        pidtune(ct.tf([1, 2], [1, 1]), "PIDF")
 
 
 def test_negative_gain_without_a_crossover(motor):
@@ -498,3 +508,87 @@ def test_state_space_plant_without_a_crossover(delayed_motor):
         C, D = pidtune(L, "PID"), pidtune(ct.tf2ss(L), "PID")
         assert (C.Kp, C.Ki, C.Kd) == pytest.approx((D.Kp, D.Ki, D.Kd), rel=5e-3)
         assert C.iae == pytest.approx(D.iae, rel=1e-4)
+
+
+# --- with a limit on the noise --------------------------------------------
+
+def test_report_with_a_noise_limit(delayed_motor):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        C = pidtune(delayed_motor, "PIDF", Mn=14.1)
+    assert (C.kind, C.Mn_limit, C.Ms_limit) == ("pidf", 14.1, 1.4)
+    assert C.Mn == C.Kp + C.Kd / C.Tf == pytest.approx(14.1)
+    assert C.notes == () and [r.year for r in C.references] == [2008, 2009, 1998, 2012, 2015]
+    lines = C.report().splitlines()
+    assert lines[0] == "Asked for a PIDF with peaks of S and T of at most 1.4 and an Mn of at most 14.1, got a PIDF."
+    assert lines[1].startswith("Load error (IAE) 0.1353, crossover 38.")
+    assert lines[3] == "Fast noise: a sudden measurement error of 1 moves the output by 14.1 (Mn)"
+    assert lines[4] == ("Method: least IAE with the Nyquist curve outside the Ms and Mt circles and Kp + Kd/Tf at most 14.1, "
+                        "filter found by the search")
+    assert lines[5] == ("Sources: Garpinger & Hägglund (2008); Garpinger (2009), chapter 4; Šekara & Mataušek (2012), eq. 4; "
+                        "Garpinger (2015), eq. 3.12")
+
+
+def test_every_design_tells_its_noise_gain(motor, delayed_motor):
+    C = pidtune(motor, "PIDF", 50)
+    assert C.Mn == pytest.approx(20.534, abs=0.001) and C.Mn_limit is None
+    assert pidtune(delayed_motor, "PIDF").Mn == pytest.approx(14.147, abs=0.01)
+    C = quiet(PLANTS["lag4"][0], "PI", 0.3)
+    assert C.Mn == C.Kp and "moves the output by 0.712 (Mn)" in C.report()
+    C = quiet(PLANTS["osc"][0], "PI")
+    assert C.kind == "i" and C.Mn == 0 and "Fast noise: an integrator doesn't pass it on (Mn is 0)" in C.report()
+
+
+def test_noise_limit_that_only_a_simpler_type_needs():
+    L = PLANTS["lag4"][0]
+    with pytest.warns(UserWarning, match="found no PIDF with less load error than a PI, so this is a PI") as caught:
+        C = pidtune(L, "PIDF", Mn=0.1)
+    assert len(caught) == 1 and C.kind == "pi" and C.Mn <= 0.1 * (1 + 1e-9)
+    assert C.method.endswith("circles and Kp at most 0.1")
+
+
+def test_noise_limit_and_an_unfiltered_pid():
+    with pytest.raises(ValueError, match="Mn can't limit a PID without a filter. Ask for a PIDF"):
+        pidtune(PLANTS["lag4"][0], "PID", Mn=5.0)
+
+
+def test_noise_limit_on_a_plant_that_does_not_limit_the_gain(motor, delayed_motor):
+    """There is a best design, but the real loop has a delay."""
+    C = pidtune(motor, "PIDF", Mn=14.1)
+    assert len(C.notes) == 1 and "L itself doesn't limit the gain" in C.notes[0] and "pade(T / 2, 3)" in C.notes[0]
+    real = check_loop(C, delayed_motor, C.wc)
+    assert max(real.Ms, real.Mt) > 1.1 * 1.4  # so the note is deserved
+    with pytest.raises(ValueError, match="as many zeros as poles"):
+        pidtune(ct.tf([1, 2], [1, 1]), "PIDF", Mn=5.0)
+
+
+def test_noise_limit_too_low_for_an_unstable_plant():
+    L = PLANTS["unst"][0] * ct.tf(*ct.pade(0.1, 4))
+    with pytest.raises(ValueError, match="found no PIDF controller that keeps the peaks of S and T at or below 1.7 with an Mn "
+                                         r"of at most 1. The lowest Mn found is 2\.\d+, so try Mn=2\.\d+ or more") as error:
+        pidtune(L, "PIDF", Ms=1.7, Mn=1.0)
+    advice = float(str(error.value).split("try Mn=")[1].split()[0])
+    assert quiet(L, "PIDF", Ms=1.7, Mn=advice).stable
+    with pytest.raises(ValueError, match="found no PIDF"):
+        pidtune(L, "PIDF", Ms=1.7, Mn=0.95 * advice)
+    # Where no Mn helps, the error is about the peaks.
+    with pytest.raises(ValueError, match="The lowest peak found is"):
+        pidtune(PLANTS["unst"][0] * ct.tf(*ct.pade(0.5, 4)), "PIDF", Mn=5.0)
+    with pytest.raises(ValueError, match="tune -L and negate the gains"):
+        pidtune(-PLANTS["lag3"][0], "PIDF", Mn=5.0)
+
+
+def test_sampled_loop_moves_as_the_noise_gain_predicts(motor, delayed_motor):
+    """The controller by Tustin's method at 5 ms, with its output held, on a
+    motor whose encoder reports steps of 1/2048 of a turn."""
+    T, step = 0.005, 2 * np.pi / 2048
+    C = pidtune(delayed_motor, "PIDF", Mn=14.1)
+    D = ct.sample_system(C.tf, T, "tustin")
+    G = ct.sample_system(motor, T, "zoh")
+    Q = ct.feedback(D, G)  # from the measurement noise to the output, but for the sign
+    t = np.arange(4000) * T
+    noise = np.random.default_rng(2).normal(0, step, len(t))
+    u = ct.forced_response(Q, t, noise).outputs[200:]
+    assert 0.8 < np.std(u) / (C.Mn * step) < 1.0
+    jump = ct.forced_response(Q, t[:400], np.full(400, step)).outputs
+    assert 0.7 < np.max(np.abs(jump)) / (C.Mn * step) < 1.1
