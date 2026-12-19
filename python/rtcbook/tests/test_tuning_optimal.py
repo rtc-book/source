@@ -8,7 +8,8 @@ from plants import PLANTS
 from scipy.optimize import minimize
 
 from rtcbook.tuning import PID, check_loop
-from rtcbook.tuning.optimal import _integral_of_size, allowed_gains, least_error, limits_gain, load_error
+from rtcbook.tuning.optimal import (_integral_of_size, allowed_gains, least_error, least_noise, limits_gain,
+                                    load_error)
 
 S = ct.tf("s")
 
@@ -328,6 +329,123 @@ def test_gain_and_time_scale_do_not_matter():
             assert (D.Kp * gain, D.Ki * gain / w, D.Kd * gain * w, D.Tf * w) == pytest.approx(
                 (C.Kp, C.Ki, C.Kd, C.Tf), rel=0.01)  # the optimum is flat
             assert load_error(D, P) / gain * w == pytest.approx(load_error(C, LIMITED["lag4"]), rel=1e-5)
+
+
+# --- a limit on the measurement noise ---------------------------------------
+
+def noise_limits(name):
+    """A quarter, one and four times the noise gain of the design without a limit."""
+    Mn = least_error(LIMITED[name], "pidf", 1.7).Mn
+    # A plant on which the best design is nearly an integrator gets the limit from its gain instead.
+    Mn = max(Mn, 0.1 / abs(LIMITED[name](1j * PLANTS[name][1][0])))
+    return [0.25 * Mn, Mn, 4 * Mn]
+
+
+def test_noise_gain_of_a_controller():
+    assert PID(2.0, 1.0, 0.5, 0.1, "pidf").Mn == 7.0
+    assert PID(2.0, 1.0, 0, 0, "pi").Mn == 2.0
+    assert PID(0, 1.0, 0, 0, "i").Mn == 0.0
+    assert PID(2.0, 1.0, 0.5, 0, "pid").Mn == np.inf
+
+
+@pytest.mark.parametrize("P, gains, Tf, error", [
+    (1.507 * (3.42 * S + 1) * (1 - 0.816 * S)
+     / ((577 * S + 1) * (18.1 * S + 1) * (0.273 * S + 1) * (104.6 * S**2 + 15 * S + 1)), (17.0778, 0.2372, 320.06), 4.7131, 4.83),
+    (delay(5, 6) / (S * (S + 1) * (0.5 * S + 1) * (0.25 * S + 1) * (0.125 * S + 1)), (0.1177, 0.0063, 0.3961), 0.8353, 207.22),
+])
+def test_published_designs_with_a_noise_limit(P, gains, Tf, error):
+    """Gp3 and Gp6 in table 3 of Šekara & Mataušek (2012), for Ms = 2. Their
+    filter acts on all three parts, so the PIDF for it is found by division."""
+    Kp, Ki, Kd = gains
+    # (Kd s^2 + Kp s + Ki)/(s (Tf s + 1)) as a PIDF
+    published = PID(Kp - Ki * Tf, Ki, Kd - Tf * (Kp - Ki * Tf), Tf, "pidf")
+    assert published.Mn == pytest.approx(Kd / Tf)
+    assert load_error(published, P) == pytest.approx(error, rel=2e-3)
+    assert check_loop(published, P, 0.05).Ms == pytest.approx(2, abs=0.005)
+    C = least_error(P, "pidf", 2.0, Mn=Kd / Tf)
+    assert load_error(C, P) < load_error(published, P)
+    assert C.Mn <= Kd / Tf * (1 + 1e-9) and peaks(C, P) <= 2.0 * 1.005
+
+
+@pytest.mark.parametrize("name", LIMITED)
+def test_designs_with_a_noise_limit(name):
+    """Both limits hold, a higher one never costs load error, and neither does
+    a derivative."""
+    P, before = LIMITED[name], np.inf
+    for Mn in noise_limits(name):
+        pi, C = (least_error(P, kind, 1.7, Mn=Mn) for kind in ("pi", "pidf"))
+        if C is None:
+            assert name == "unst" and Mn < least_noise(P, "pidf", 1.7)
+            continue
+        assert np.max(ct.feedback(C.tf * P, 1).poles().real) < 0
+        assert C.Mn <= Mn * (1 + 1e-9) and peaks(C, P) <= 1.7 * 1.005
+        error = load_error(C, P)
+        assert error <= 1.002 * before
+        if pi:
+            assert pi.Mn <= Mn * (1 + 1e-9) and error <= 1.002 * load_error(pi, P)
+        before = error
+
+
+def test_noise_limit_places_the_filter_better():
+    """At the noise gain of the design with the filter at 3 times the
+    crossover, the motor's load error is more than a third lower."""
+    P = LIMITED["motor"]
+    tied = least_error(P, "pidf", 1.4)
+    C = least_error(P, "pidf", 1.4, Mn=tied.Mn)
+    assert load_error(C, P) < 0.65 * load_error(tied, P)
+
+
+@pytest.mark.parametrize("Mn", [1e-5, 1e-2, 14.1, 1e3, 1e6])
+def test_noise_limit_on_a_plant_without_one_of_its_own(Mn):
+    """The motor without any delay. The crossover is at 0.005 rad/s for the
+    lowest limit and at 10^4 rad/s for the highest, far from the motor's pole
+    at 0.5 rad/s."""
+    P = PLANTS["motor"][0]
+    assert limits_gain(P, "pidf", 1.4, Mn=Mn) and not limits_gain(P, "pidf", 1.4)
+    pi, C = (least_error(P, kind, 1.4, Mn=Mn) for kind in ("pi", "pidf"))
+    assert C.Mn == pytest.approx(Mn, rel=1e-6)  # all of it is used
+    assert peaks(C, P) <= 1.4 * 1.005 and load_error(C, P) <= 1.001 * load_error(pi, P)
+    if Mn >= 1e3:  # So fast, the motor is a double integrator k/s^2. A separate search from random starts gave 82.34.
+        k = 0.06 * 0.0698 / 1.1e-5
+        assert load_error(C, P) == pytest.approx(82.34 / np.sqrt(k) / Mn**1.5, rel=0.01)
+
+
+def test_plants_without_a_best_integral_gain():
+    """With as many zeros as poles the noise limit doesn't bound Ki."""
+    assert not limits_gain((S + 2) / (S + 1), "pidf", 1.4, Mn=1.0)
+    assert limits_gain(1 / (S + 1), "pi", 1.4, Mn=1.0)
+
+
+def test_lowest_noise_gain_of_an_unstable_plant():
+    P = delay(0.1, 4) / (S - 1)
+    for kind in ("pi", "pidf"):
+        lowest = least_noise(P, kind, 1.7)
+        assert 2.0 < lowest < 3.0
+        assert least_error(P, kind, 1.7, Mn=0.98 * lowest) is None
+        C = least_error(P, kind, 1.7, Mn=1.02 * lowest)
+        assert C.Mn <= 1.02 * lowest and peaks(C, P) <= 1.7 * 1.005
+    assert least_noise(LIMITED["lag4"], "pi", 1.4) == 0.0
+    assert least_noise(-LIMITED["lag4"], "pi", 1.4) == np.inf
+
+
+def test_gain_and_time_scale_do_not_matter_with_a_noise_limit():
+    C = least_error(LIMITED["lag4"], "pidf", 1.4, Mn=5.0)
+    for gain, w in ((1e-6, 1e5), (1e6, 1e-5)):
+        P = gain * 1 / (S / w + 1)**4
+        D = least_error(P, "pidf", 1.4, Mn=5.0 / gain)
+        assert (D.Kp * gain, D.Ki * gain / w, D.Kd * gain * w, D.Tf * w) == pytest.approx(
+            (C.Kp, C.Ki, C.Kd, C.Tf), rel=0.02)
+        assert load_error(D, P) / gain * w == pytest.approx(load_error(C, LIMITED["lag4"]), rel=1e-4)
+
+
+@pytest.mark.parametrize("zeta", [0.05, 1e-3])
+@pytest.mark.parametrize("Mn", [0.1, 1.0, 100.0])
+def test_light_resonance_with_a_noise_limit(zeta, Mn):
+    P = 1 / ((S + 1) * (S**2 + 2 * zeta * S + 1))
+    pi, C = (least_error(P, kind, 1.4, Mn=Mn) for kind in ("pi", "pidf"))
+    check = check_loop(C, P, 1.0)
+    assert check.stable and max(check.Ms, check.Mt) <= 1.005 * 1.4 and C.Mn <= Mn * (1 + 1e-9)
+    assert load_error(C, P) <= 1.002 * load_error(pi, P)
 
 
 # --- an independent search ------------------------------------------------

@@ -32,6 +32,15 @@ class PID:
         object.__setattr__(self, "kind", kind)
 
     @property
+    def Mn(self) -> float:
+        """The gain at high frequency, ``Kp + Kd/Tf``: how far the output jumps
+        when the measurement jumps by 1. It is what multiplies fast
+        measurement noise. A PID without a filter has no bound on it."""
+        if self.Kd and not self.Tf:
+            return float("inf")
+        return abs(self.Kp + (self.Kd / self.Tf if self.Kd else 0.0))
+
+    @property
     def tf(self) -> ct.TransferFunction:
         """The controller as a transfer function."""
         s = ct.tf("s")
