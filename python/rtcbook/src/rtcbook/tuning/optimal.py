@@ -67,8 +67,10 @@ _NO_BETTER = 1e-3  # a simpler type is returned unless the error falls by more t
 _RATIOS = (0.03, 0.1, 0.25, 0.7, 2.0, 6.0, 30.0, 300.0)  # Td/Ti in the scan; the high ones are for resonant plants
 _LOW_RATIOS = (0.003, 0.01)  # more of them if the noise is limited; they are for unstable plants
 _FILTERS = (0.03, 0.1, 0.3, 1.0, 4.0, 15.0, 60.0, 300.0, 3000.0)  # Td/Tf in the scan, if the noise is limited
+_PROGRAM_DIFFERS = 1e-3  # the frequency times T from which a program is looked at apart from the continuous loop
 _STARTS = 3  # how many of the ratios to search from
 _FILTER_STARTS = 6  # the same if the noise is limited, each with another Td/Tf
+_SLOW_FILTERS = ((2.0, 1.5), (2.5, 2.5))  # Td and Tf times the frequency of a light resonance, for a filter on the measurement
 _SAME = 0.005  # two starts with the same times Ti and Td and load errors this close lead to the same design
 _TOP_PEAK = 2.0  # the unit of the peaks when the limit is being looked for
 _MAX_STEPS = 50_000  # in one stretch of time of a load error
@@ -360,7 +362,7 @@ def least_error(P: ct.TransferFunction, kind: str, Ms: float, filter_ratio: floa
         missed = _above(num, den, found, filter, 1.002 * Ms)
         if program:
             more = _above(*program.plant, found, filter, 1.002 * Ms)
-            missed = np.concatenate([missed, more[more > 0.1 / program.T]])
+            missed = np.concatenate([missed, more[more > _PROGRAM_DIFFERS / program.T]])
         if not len(missed):
             break
         extra = np.concatenate([extra, missed])
@@ -512,8 +514,10 @@ class _Search:
             top = max(1e3 * self.w[-1] if random and not random.T else self.w[-1], 2e5 / program.T if program else 0.0)
             v = np.concatenate([self.w, _spread(self.w[-1], top, 30)[1:]])
             self.wide_s = 1j * v
-            # Far below the sample rate the program's loop is the same as the continuous one.
-            self.fast = v > (0.1 / program.T if program else np.inf)
+            # Far below the sample rate the program's loop is the same as the continuous one. They are apart by
+            # a phase of half a sample if the plant has as many zeros as poles, because the program sees such a
+            # plant's direct path without the delay.
+            self.fast = v > (_PROGRAM_DIFFERS / program.T if program else np.inf)
             self.program_P = program.response(v) if program else np.zeros(len(v))
         if random:
             self.noise_weights = weights(v, random.T)
@@ -830,7 +834,27 @@ class _Search:
                                    for other in best_of.values()):
                 continue
             best_of.setdefault(round(np.log(point[2] / point[3]), 6), point)
-        return list(best_of.values())[:_FILTER_STARTS]
+        return list(best_of.values())[:_FILTER_STARTS] + self._beside_resonances(best)
+
+    def _beside_resonances(self, best) -> list[tuple[float, ...]]:
+        """Starts for a filter on the measurement that is about as slow as a
+        light resonance of the plant. It turns the loop's phase there so far
+        that the resonance does no harm, and that often allows more gain. In
+        the scan, faster filters crowd these out."""
+        if self.filter != "measurement":
+            return []
+        found = []
+        for center, _ in self.light:
+            for Td, Tf in _SLOW_FILTERS:
+                top = (np.inf,)
+                for Ti in _spread(0.3 / center, 1e3 / self.slowest, 8):
+                    x = (Ti, Td / center, Tf / center)
+                    error, _ = self.best(_shape(np.log(x)), min(top[0], 4 * best))
+                    if error < top[0]:
+                        top = (error, *x)
+                if top[0] < np.inf:
+                    found.append(top)
+        return found
 
     def most_robust(self, kind) -> tuple[float, np.ndarray]:
         """The least peak of S and T over ``Ms`` for a stable loop, and the

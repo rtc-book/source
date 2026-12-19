@@ -1,4 +1,6 @@
 """Random measurement noise in the controller's output, and the sampled program."""
+import warnings
+
 import control as ct
 import numpy as np
 import pytest
@@ -16,6 +18,9 @@ DERIVATIVE = PID(0.63238, 3.1237, 0.068487, 0.012038, "pidf")
 MEASUREMENT = PID(0.76993, 3.5091, 0.076832, 0.0083743, "pidf", filter="measurement")
 LOOPS = [(DERIVATIVE, MOTOR, 5e-3), (MEASUREMENT, MOTOR, 5e-3),
          (PID(0.4, 0.15, 0, 0, "pi"), PLANTS["lag4"][0], 0.5), (PID(0, 0.2, 0, 0, "i"), PLANTS["lag4"][0], 0.5)]
+# Loops that are so slow for the sample period that most of the noise is far above their own frequencies
+SLOW = [(PID(0, 0.05, 0, 0, "i"), ct.tf([2], [1]), 1e-4), (PID(0, 0.05, 0, 0, "i"), ct.tf([2], [1]), 0.01),
+        (PID(1.263, 2.254, 0.2317, 0.4993, "pidf", filter="measurement"), (S + 2) / (S + 1), 1e-4)]
 
 
 # --- the two forms --------------------------------------------------------
@@ -89,6 +94,13 @@ def test_largest_output_of_other_programs_after_a_jump():
     assert program_jump(PID(0, 3, 0, 0, "i"), 0.1) == pytest.approx(0.15)
 
 
+def test_largest_output_with_a_filter_that_is_very_slow_for_the_program():
+    """The integral counts until the filtered measurement has risen."""
+    C = PID(1, 5, 1, 1.0, "pidf", filter="measurement")
+    at = [program_jump(C, T) for T in (1e-3, 1.0001e-4, 0.9999e-4, 1e-7)]
+    assert at == pytest.approx([at[0]] * 4, rel=2e-3) and at[0] > 3 * C.jump
+
+
 def test_second_form_in_a_header(tmp_path):
     """It has one more pole, so it takes two biquads."""
     D = ct.sample_system(MEASUREMENT.tf, 5e-3, "tustin")
@@ -118,6 +130,17 @@ def test_held_and_sampled_plants(h):
             assert program.plant(1 / h)(1j * w[near]) == pytest.approx(exact[near], rel=1e-5)
 
 
+def test_plants_whose_frequencies_are_far_apart():
+    """No warning from the matrix exponential, and a conversion at some scale."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        Program(1 / (S + 1)**8, 1e-4)
+    L, w = ct.tf(*ct.pade(0.16, 5)) * 51.7 / (S * (S - 0.25) * (S + 1.39) * (S + 75)), np.geomspace(0.1, 100, 30)
+    for T in (1e-5, 9.54e-5, 1e-3):
+        program = Program(L, T)
+        assert program.plant()(1j * w) == pytest.approx(program.response(w), rel=1e-3)
+
+
 def test_plants_that_cannot_be_sampled():
     with pytest.raises(ValueError, match="more zeros than poles"):
         Program(S, 0.1)
@@ -143,13 +166,21 @@ def from_noise_to_output(C, P, T):
     return ct.feedback(ct.ss(ct.sample_system(C.tf, T, "tustin")), ct.sample_system(ct.ss(P), T, "zoh"))
 
 
-@pytest.mark.parametrize("C, P, T", LOOPS)
+@pytest.mark.parametrize("C, P, T", LOOPS + SLOW[:2])
 def test_noise_ratio_matches_the_covariance(C, P, T):
     """The variance of the output from a Lyapunov equation, without frequencies."""
     Q = from_noise_to_output(C, P, T)
     X = solve_discrete_lyapunov(Q.A, Q.B @ Q.B.T)
     exact = np.sqrt((Q.C @ X @ Q.C.T + Q.D @ Q.D.T)[0, 0])
     assert noise_ratio(C, Program(P, T), 1 / T) == pytest.approx(exact, rel=2e-4)
+
+
+@pytest.mark.parametrize("C, P, T", LOOPS + SLOW)
+def test_noise_ratio_at_any_frequency_scale(C, P, T):
+    """The scale may be far below the sample rate, as the crossover often is."""
+    program = Program(P, T)
+    for wc in (0.1, 1.0, 30.0):
+        assert noise_ratio(C, program, wc) == pytest.approx(noise_ratio(C, program, 1 / T), rel=1e-3)
 
 
 @pytest.mark.parametrize("C, P, T", LOOPS)

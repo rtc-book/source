@@ -818,11 +818,26 @@ def test_plants_with_as_many_zeros_as_poles():
     assert C.jump == pytest.approx(C.Kp + C.Ki * 0.05) and f"moves the output by {C.jump:.3g} (Mn is {C.Mn:.3g})" in C.report()
 
 
+@pytest.mark.parametrize("kind, options", [("PI", {}), ("PI", {"Mn": 0.1}), ("PIDF", {}), ("PIDF", {"noise": 0.3}),
+                                           ("PIDF", {"noise": 0.3, "filter": "measurement"})])
+def test_delay_without_any_lag_as_a_program(kind, options):
+    """The program sees the plant's direct path without the delay of half a
+    sample, so its loop differs from the continuous one at all frequencies."""
+    for L in (ct.tf(*ct.pade(1, 3)), ct.tf([3, 1], [1, 1]) * ct.tf(*ct.pade(0.5, 3))):
+        C = quiet(L, kind, T=0.05, **options)
+        check = check_loop(C, Program(L, 0.05).plant(1.0), 1.0)
+        assert check.stable and max(check.Ms, check.Mt) <= 1.4 * 1.005
+
+
 def test_messages_for_a_sample_period_that_is_too_long():
     L = ct.tf([1], [1, -1])
     for kind, T, options in (("PI", 3.33, {"noise": 0.95}), ("PIDF", 5.0, {})):
         with pytest.raises(ValueError, match=f"makes the closed loop stable. T = {T:g} s is too long for this plant. Try a shorter one"):
             pidtune(L, kind, T=T, **options)
+    for T, help in ((1e-3, "If L has a delay, a smaller one would help"), (0.5, "A shorter T would help")):
+        L = ct.tf([1], [1, -1]) * ct.tf(*ct.pade(0.8 if T < 0.1 else 0.1, 3))
+        with pytest.raises(ValueError, match=f"highest limit allowed is 2. {help}"):
+            pidtune(L, "PI", T=T)
     L = ct.tf([0.08306], [0.0043839, 0.0733228, 0.1773787, -1])
     with pytest.raises(ValueError, match="so try Ms=1.8 or more. Then noise may have to be higher too"):
         pidtune(L, "PIDF", T=0.0562, Ms=1.2, noise=76.4, filter="measurement")

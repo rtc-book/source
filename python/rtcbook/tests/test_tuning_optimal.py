@@ -550,6 +550,20 @@ def test_limit_on_random_noise_that_does_not_matter():
     assert load_error(C, P) <= 1.002 * load_error(least_error(P, "pidf", 1.2, Mn=1e3), P)
 
 
+@pytest.mark.parametrize("zeta, w0, pole, strict, loose", [(0.0464, 2.3, 0.542, 0.25, 10.0), (0.05, 3.4, 1.1, 1.0, 5.0)])
+def test_slow_filter_beside_a_light_resonance(zeta, w0, pole, strict, loose):
+    """The best filter on the measurement is about as slow as the resonance. A
+    search that misses it finds a worse design for the looser limit."""
+    L, T = 1 / (S * (S + pole) * (S**2 + 2 * zeta * w0 * S + w0**2)), 0.005
+    P, program = L * hold_delay(T), Program(L, T)
+    errors = []
+    for most in (strict, loose):
+        C = least_error(P, "pidf", 1.2, random=RandomNoise(most, program), filter="measurement")
+        assert 1 < C.Tf * w0 < 3
+        errors.append(load_error(C, P))
+    assert errors[1] <= 1.001 * errors[0]
+
+
 @pytest.mark.parametrize("P, norms", [(PLANTS["motor"][0], (1e-3, 1.0, 1e6)), ((S + 2) / (S + 1), (1e-3, 1.0, 1e3))])
 def test_limit_on_the_norm_is_enough_for_any_plant(P, norms):
     """The motor without a delay, and a plant with as many zeros as poles."""

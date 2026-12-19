@@ -61,28 +61,37 @@ class Program:
         with np.errstate(all="ignore"):
             if np.any(np.abs(np.exp(np.linalg.eigvals(A)) + 1) < 1e-9):
                 raise ValueError("L has an undamped pole at half the sample rate; choose another T")
-        A, (scale, _) = matrix_balance(A, permute=False, separate=True)
+        with np.errstate(all="ignore"):
+            A, (scale, _) = matrix_balance(A, permute=False, separate=True)
         B, C = B / scale[:, None], C * scale
         # exp(A) - 1 would lose digits for a short T, so it comes from the integral of exp(A t) over one period.
         with np.errstate(all="ignore"):
             integral = expm(np.block([[A, np.eye(n)], [np.zeros((n, 2 * n))]]))[:n, n:]
         if not np.all(np.isfinite(integral)):
             raise ValueError(f"T = {T:g} s is far too long for L, which is unstable")
-        less_one = A @ integral  # the sampled A, minus 1
-        plus_one = less_one + 2 * np.eye(n)
-        X = np.linalg.solve(plus_one, integral @ B)
-        A = 2 * np.linalg.solve(plus_one, less_one)
-        self._model = A, 2 * X - A @ X, C, D - C @ X
+        with np.errstate(all="ignore"):  # some versions of numpy warn about products that are fine
+            less_one = A @ integral  # the sampled A, minus 1
+            plus_one = less_one + 2 * np.eye(n)
+            X = np.linalg.solve(plus_one, integral @ B)
+            A = 2 * np.linalg.solve(plus_one, less_one)
+            self._model = A, 2 * X - A @ X, C, D - C @ X
 
     def plant(self, wc: float | None = None) -> ct.TransferFunction:
         """The plant in ``w``, as a transfer function that is accurate around
         ``wc``, or else around the plant's own poles."""
         A, B, C, D = self._model
-        if wc is None:
-            own = np.abs(np.linalg.eigvals(A)) / self.T if len(A) else np.empty(0)
-            own = own[own > 1e-9 * np.max(own, initial=0.0)]
-            wc = float(np.exp(np.mean(np.log(own)))) if len(own) else 1 / self.T
-        return as_tf(ct.ss(A / self.T, B, C / self.T, D), wc)
+        model = ct.ss(A / self.T, B, C / self.T, D)
+        if wc is not None:
+            return as_tf(model, wc)
+        own = np.abs(np.linalg.eigvals(A)) / self.T if len(A) else np.empty(0)
+        own = own[own > 1e-9 * np.max(own, initial=0.0)]
+        scales = [float(np.exp(np.mean(np.log(own)))), float(np.max(own)), float(np.min(own))] if len(own) else []
+        for wc in scales:
+            try:
+                return as_tf(model, wc)
+            except ValueError:  # rounding is too large at this scale
+                pass
+        return as_tf(model, 1 / self.T)
 
     def response(self, w: np.ndarray) -> np.ndarray:
         """The plant's frequency response at ``w``."""
@@ -90,7 +99,8 @@ class Program:
         if not len(A):
             return np.full(len(w), complex(D[0, 0]))
         states = np.linalg.solve(1j * self.T * w[:, None, None] * np.eye(len(A)) - A, np.broadcast_to(B + 0j, (len(w), *B.shape)))
-        return (C @ states)[:, 0, 0] + D[0, 0]
+        with np.errstate(all="ignore"):
+            return (C @ states)[:, 0, 0] + D[0, 0]
 
 
 def _state_space(L, T) -> tuple[np.ndarray, ...]:
@@ -141,7 +151,9 @@ def program_jump(C: PID, T: float) -> float:
     if not C.Tf:
         return 2 * abs(C.Kd) / T + abs(C.Kp) + abs(C.Ki) * T / 2  # Tustin's derivative alternates between +-2 Kd/T
     if C.Tf > 1e4 * T:
-        return PID.jump.fget(C) + abs(C.Ki) * T / 2
+        if C.filter != "measurement":
+            return PID.jump.fget(C) + abs(C.Ki) * T / 2
+        T = C.Tf / 1e4  # a shorter period makes no difference, only more samples
     num, den = (np.trim_zeros(c, "b") for c in polynomials(C.Kp, 0.0, C.Kd, C.Tf, C.filter))
     # p(s) with s = (2/T) (z - 1)/(z + 1), times (z + 1)^n
     n = len(den) - 1
@@ -183,6 +195,8 @@ def _rms(C, P, wc, T, response) -> float:
     if np.any(poles.real >= 0):
         return np.inf
     w = _frequencies(num, den, poles)
+    if T and w[-1] * wc * T < 1e4:  # up to half the sample rate, which is at infinity here
+        w = np.concatenate([w, np.geomspace(w[-1], 1e4 / (wc * T), int(100 * np.log10(1e4 / (w[-1] * wc * T))) + 2)[1:]])
     top, bottom = (np.polyval(_scale(c, wc), 1j * w) for c in polynomials(C.Kp, C.Ki, C.Kd, C.Tf, C.filter))
     if response is None:
         plant = [np.polyval(_scale(c, wc), 1j * w) for c in _coefficients(P)]

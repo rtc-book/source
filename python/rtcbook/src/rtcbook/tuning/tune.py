@@ -264,7 +264,7 @@ def pidtune(L, kind, wc=None, pm=None, *, T=None, Ms=None, Mn=None, noise=None, 
     sharp resonance or several light ones, and up to about a minute if a limit
     on the noise can't be met. For a simple enough plant a higher
     gain is always better, such as a PIDF's for a motor without any delay. Then
-    the error asks for a delay, an ``Mn`` or a ``wc``.
+    the error asks for ``T``, an ``Mn`` or a ``wc``.
 
     ``Mn`` is the measure of noise of Šekara & Mataušek (2012). It counts all
     frequencies alike, so it suits errors that change from one sample to the
@@ -611,7 +611,10 @@ def _nothing_robust(L, plant, program, kind, Ms, filter_ratio, lowest, limit) ->
     needed = np.ceil(102 * lowest) / 100
     if needed <= _MAX_PEAK:
         return f"{message}, so try Ms={needed:g} or more." + (f" Then {limit} may have to be higher too." if limit else "")
-    help = "A shorter T would help." if program else "If L has a delay, a smaller one would help."
+    if program and least_peak(as_tf(L, 1 / program.T), kind, filter_ratio) < 0.98 * lowest:
+        help = "A shorter T would help."
+    else:
+        help = "If L has a delay, a smaller one would help."
     return f"{message}, and the highest limit allowed is {_MAX_PEAK:g}. {help}"
 
 
