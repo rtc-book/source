@@ -5,7 +5,7 @@
 - `pidtune(L, kind, wc, pm)`: the loop C·L crosses 0 dB at `wc` with the phase margin `pm`. [Part 1](#part-1-a-given-crossover) explains it.
 - `pidtune(L, kind)`: no crossover is given. The controller has the least load error that a robust loop allows. [Part 2](#part-2-no-crossover-given) explains it.
 
-Without a crossover you can also limit how much measurement noise reaches the controller's output: `pidtune(L, "PIDF", Mn=16.3)`. [Part 3](#part-3-a-limit-on-measurement-noise) explains it, and starts with [a primer on Mn](#a-primer-on-mn).
+Without a crossover there is also an option for when the controller's output is too noisy: `pidtune(L, "PIDF", Mn=7)`. [Part 3](#part-3-a-limit-on-measurement-noise) shows how to use it, and has [a primer](#a-primer-on-mn) on the theory.
 
 This note gives each formula, where it is published, and which function in `rtcbook.tuning` uses it. The numbers in brackets refer to the list at the end.
 
@@ -202,6 +202,18 @@ A simpler type than you asked for is returned, with a warning, if the one you as
 
 # Part 3: a limit on measurement noise
 
+## How to use it
+
+`Mn` is optional. Design without it first, and use it only if the controller's output turns out too noisy.
+
+1. **Read the report.** For the motor of section 8.5 with the half-sample delay (Part 2), `pidtune(L, "PIDF")` reports: "Fast noise: a sudden measurement error of 1 moves the output by 14.1 (Mn)". The motor's output is in volts and its measurement in radians. One encoder count is 0.00307 rad, so it moves the output by 14.1 · 0.00307 = 0.043 V.
+2. **If that is too much, ask for less.** `pidtune(L, "PIDF", Mn=7)` finds the best design that moves the output by at most 7 V per rad, or 21 mV per count.
+3. **See what it costs.** The load error rises from 0.216 to 0.318.
+
+With `Mn`, the search also places the filter. So the first design's own value, `Mn=14.1`, gives a better design for the same number: its load error is 0.135.
+
+The rest of Part 3 is the theory. You don't need it to use `Mn`.
+
 ## A primer on Mn
 
 ### What measurement noise does
@@ -254,7 +266,7 @@ Mn has the units of the output over those of the measurement: V/rad for the moto
 
 ### How to choose it
 
-Divide the largest jump you accept in the output by the size of the sudden errors in the measurement.
+You can start from the report of a design without `Mn`, as above. Or work it out: divide the largest jump you accept in the output by the size of the sudden errors in the measurement.
 
 For the motor, the encoder has 2048 counts per revolution, so one count is 2π/2048 = 0.00307 rad. If one count may move the output by 50 mV, then Mn = 0.05/0.00307 = 16.3 V/rad.
 
