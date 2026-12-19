@@ -48,7 +48,7 @@ import control as ct
 import numpy as np
 from scipy.optimize import minimize, minimize_scalar
 
-from .controllers import PID
+from .controllers import PID, polynomials
 from .margins import _coefficients, _frequencies, _scale
 
 __all__ = ["allowed_gains", "least_error", "least_noise", "least_peak", "limits_gain", "load_error"]
@@ -73,13 +73,13 @@ def load_error(C: PID, P: ct.TransferFunction) -> float:
     ``1/C.Ki``, the integral of the error itself, and equals that if the
     error doesn't change sign.
     """
-    return _error(*_coefficients(P), (C.Kp, C.Ki, C.Kd), C.Tf)
+    return _error(*_coefficients(P), (C.Kp, C.Ki, C.Kd), C.Tf, C.filter)
 
 
-def _error(num: np.ndarray, den: np.ndarray, gains: tuple[float, float, float], Tf: float) -> float:
-    Kp, Ki, Kd = gains
-    closed = np.polyadd(np.polymul(num, [Kd + Kp * Tf, Kp + Ki * Tf, Ki]), np.polymul(den, [Tf, 1.0, 0.0]))
-    return _integral_of_size(np.polymul(num, [Tf, 1.0]), np.trim_zeros(closed, "f"))
+def _error(num: np.ndarray, den: np.ndarray, gains: tuple[float, float, float], Tf: float, filter=None) -> float:
+    top, bottom = polynomials(*gains, Tf, filter)
+    closed = np.polyadd(np.polymul(num, top), np.polymul(den, bottom))
+    return _integral_of_size(np.polymul(num, bottom[:-1]), np.trim_zeros(closed, "f"))
 
 
 def _integral_of_size(b: np.ndarray, a: np.ndarray) -> float:

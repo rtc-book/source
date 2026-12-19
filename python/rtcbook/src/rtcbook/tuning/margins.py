@@ -22,7 +22,7 @@ import numpy as np
 from scipy.linalg import eigvals, matrix_balance
 from scipy.optimize import minimize_scalar
 
-from .controllers import PID
+from .controllers import PID, polynomials
 
 __all__ = ["LoopCheck", "as_tf", "cancelled_pole", "check_loop", "vanishes"]
 
@@ -200,8 +200,7 @@ def _from_state_space(L: ct.StateSpace, wc: float) -> ct.TransferFunction:
 
 def _loop(C: PID, P: ct.TransferFunction) -> tuple[np.ndarray, np.ndarray]:
     """The numerator and denominator of ``C P``, with nothing cancelled."""
-    num = np.trim_zeros(np.array([C.Kd + C.Kp * C.Tf, C.Kp + C.Ki * C.Tf, C.Ki]), "f")
-    den = np.trim_zeros(np.array([C.Tf, 1.0, 0.0]), "f")
+    num, den = (np.trim_zeros(c, "f") for c in polynomials(C.Kp, C.Ki, C.Kd, C.Tf, C.filter))
     plant_num, plant_den = _coefficients(P)
     return np.polymul(num, plant_num), np.polymul(den, plant_den)
 
