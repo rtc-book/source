@@ -83,8 +83,10 @@ class TunedPID(PID):
 
     @property
     def jump(self) -> float:
-        """How far the output moves at most when the measurement jumps by 1,
-        without the integral part. With ``T``, it is what the program does."""
+        """How far the output moves when the measurement jumps by 1. With ``T``,
+        it is what the program does
+        (:func:`~rtcbook.tuning.noise.program_jump`). Without it, the integral
+        part isn't counted."""
         return super().jump if self.T is None else program_jump(self, self.T)
 
     @property
@@ -162,7 +164,7 @@ def _a(kind: str) -> str:
 
 def _noise(jump: float, Mn: float) -> str:
     """What a sudden measurement error does to the controller's output."""
-    if jump == 0:
+    if jump == 0:  # an integrator, if the sample period isn't known
         return "an integrator doesn't pass it on (Mn is 0)"
     if jump == float("inf"):
         return "without a filter, nothing limits how far it moves the output"

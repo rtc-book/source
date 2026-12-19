@@ -27,7 +27,7 @@ _DEFAULT_PEAK = 1.4  # Garpinger (2015) uses it as the standard limit
 _MAX_LEAD = 50.0  # degrees; Åström (2002), chapter 6
 _MARGIN_TOLERANCE = 1e-6  # degrees
 _PEAK_TOLERANCE = 1.005
-_PROGRAM_TOLERANCE = 1.05  # a note says so if the program's peaks are higher than this, over the design's
+_PROGRAM_TOLERANCE = 1.05  # for a given crossover, a note says so if the program's peaks are higher than this, over the design's
 _FILTER_RATIO = 3.0  # the filter pole over the crossover
 _DELAY = "such as the delay of its sampling. Give the sample period T to include that"
 _DELAY_IN_L = ("such as the delay of its sampling. Include that in L, for example "
@@ -181,9 +181,11 @@ def pidtune(L, kind, wc=None, pm=None, *, T=None, Ms=None, Mn=None, noise=None, 
     T : float, optional
         The sample period in seconds, if a program will run the controller. It
         adds half a sample of delay to ``L``, because the output is held for a
-        sample. The design is then checked as a program, converted with Tustin's
-        method, and its random noise is reported. Not for a PID, which can't
-        run as a program without a filter.
+        sample. The design is also analyzed as a program, converted with
+        Tustin's method. Without ``wc``, the program's peaks of S and T are at
+        most ``Ms`` too. With ``wc``, you are told if the program is less robust
+        than the design. The report gives the program's random noise. Not for a
+        PID, which can't run as a program without a filter.
     Ms : float, optional
         Only without ``wc``: the limit on the peaks of S and T, above 1 and at
         most 2. The default is 1.4. A higher limit gives a faster loop that is
@@ -237,13 +239,14 @@ def pidtune(L, kind, wc=None, pm=None, *, T=None, Ms=None, Mn=None, noise=None, 
     ------
     ValueError
         If no allowed type meets the demands, if the load error has no least
-        value because ``L`` doesn't limit the gain, if the design isn't stable
-        as a program, or if an argument is out of range.
+        value because ``L`` doesn't limit the gain, if a design for a given
+        crossover isn't stable as a program, or if an argument is out of range.
 
     Warns
     -----
     UserWarning
-        If a simpler type than ``kind`` is returned, or if Ms is above 2.
+        If a simpler type than ``kind`` is returned, or if Ms, or a peak of the
+        program, is above 2.
 
     Notes
     -----
@@ -258,7 +261,8 @@ def pidtune(L, kind, wc=None, pm=None, *, T=None, Ms=None, Mn=None, noise=None, 
     Without ``wc``, the method is that of Garpinger & Hägglund (2008), a search
     over the integral and derivative times. See :mod:`rtcbook.tuning.optimal`.
     A PIDF takes a few seconds, or 10 seconds or more for a plant with a very
-    sharp resonance or several light ones. For a simple enough plant a higher
+    sharp resonance or several light ones, and up to about a minute if a limit
+    on the noise can't be met. For a simple enough plant a higher
     gain is always better, such as a PIDF's for a motor without any delay. Then
     the error asks for a delay, an ``Mn`` or a ``wc``.
 
@@ -434,25 +438,17 @@ def _plant(L, wc: float) -> ct.TransferFunction:
     return plant
 
 
-def _as_program(C, L, T, wc, check, given_wc) -> tuple[LoopCheck, float, list[str]]:
-    """The design as a program with the sample period ``T``: the analysis of its
-    loop, its random noise, and a note if it is less robust than the design."""
-    program = Program(L, T)
+def _less_robust(C, program, wc, check) -> tuple[str | None, bool]:
+    """What to say if a design for a given crossover is less robust as a
+    program, and whether that is worth a warning."""
     real = check_loop(C, program.plant(wc), wc)
-    # Without a given crossover a shorter T may not help: if its delay is all that limits the gain, the crossover
-    # rises with it. The search with a limit on the random noise keeps the program's peaks low too.
     if not real.stable:
-        raise ValueError(f"the design is stable, but not as a program with T = {T:g} s. " + (
-            "Try a shorter T or a lower wc." if given_wc else
-            "Limit the random noise with noise: that search keeps the program's peaks within Ms too."))
-    noise = noise_ratio(C, program, wc)
+        raise ValueError(f"the design is stable, but not as a program with T = {program.T:g} s. Try a shorter T or a lower wc.")
     peak, design = max(real.Ms, real.Mt), max(check.Ms, check.Mt)
     if peak <= _PROGRAM_TOLERANCE * design:
-        return real, noise, []
-    advice = ("A shorter T or a lower wc brings them together" if given_wc else
-              f"With noise={_round_up(noise)} or less, the search keeps the program's peaks within Ms too")
-    return real, noise, [f"the program is less robust than the design: at T = {T:g} s its highest peak of S and T is "
-                         f"{peak:.2f} instead of {design:.2f}. {advice}"]
+        return None, False
+    return (f"the program is less robust than the design: at T = {program.T:g} s its highest peak of S and T is {peak:.2f} "
+            f"instead of {design:.2f}. A shorter T or a lower wc brings them together"), peak > _MAX_PEAK
 
 
 def _round_up(x: float) -> str:
@@ -493,8 +489,11 @@ def _at_crossover(L, kind, wc, pm, placement, integral_ratio, filter_ratio, T) -
             notes.append("a PI would also meet the margin, and would amplify measurement noise less")
     noise = None
     if T:
-        _, noise, more = _as_program(C, L, T, wc, check, True)
-        notes += more
+        program = Program(L, T)
+        text, serious = _less_robust(C, program, wc, check)
+        if text:
+            (alerts if serious else notes).append(text)
+        noise = noise_ratio(C, program, wc)
 
     return TunedPID(
         C.Kp, C.Ki, C.Kd, C.Tf, C.kind, requested=kind, wc=wc, target_margin=pm, placement=placement, phase_needed=theta,
@@ -508,27 +507,26 @@ def _least_load_error(L, kind, Ms, filter_ratio, T, Mn, noise, H2, filter) -> tu
     held = L * hold_delay(T) if T else L
     middle = float(np.exp(np.mean(np.log(_sizes(held.poles())))))
     plant = _plant(held, middle)
-    random = RandomNoise(noise, Program(L, T)) if noise else RandomNoise(H2) if H2 else None
+    program = Program(L, T) if T else None
+    random = RandomNoise(noise, program) if noise else RandomNoise(H2) if H2 else None
     if not limits_gain(plant, kind, Ms, filter_ratio, Mn, random):
         raise ValueError(_no_limit(plant, kind, Mn))
-    C = least_error(plant, kind, Ms, filter_ratio, Mn, random=random, filter=filter)
+    C = least_error(plant, kind, Ms, filter_ratio, Mn, random=random, program=program, filter=filter)
     name, limit = next(((n, v) for n, v in (("Mn", Mn), ("noise", noise), ("H2", H2)) if v is not None), (None, None))
     if C is None:
         ratio = filter_ratio if limit is None else None  # with a limit on the noise, the filter is free
-        peak = least_peak(plant, kind, ratio, random=random, filter=filter)
-        lowest = least_noise(plant, kind, Ms, random=random, filter=filter) if limit is not None and peak <= Ms else np.inf
+        limits = {"random": random, "program": program, "filter": filter}
+        peak = least_peak(plant, kind, ratio, **limits)
+        lowest = least_noise(plant, kind, Ms, **limits) if limit is not None and peak <= Ms else np.inf
         raise ValueError(_too_quiet(kind, Ms, name, limit, lowest) if 0 < lowest < np.inf else
-                         _nothing_robust(plant, kind, Ms, ratio, peak, T))
+                         _nothing_robust(L, plant, program, kind, Ms, ratio, peak, name))
 
     # Judge it with a model that is accurate at the crossover that resulted.
     wc = max((w for w, _ in check_loop(C, plant, middle).crossovers), default=middle)
     plant = as_tf(held, wc)
     check = check_loop(C, plant, wc)
-    notes, judged = [], [check]
-    if T:
-        real, ratio, notes = _as_program(C, L, T, wc, check, False)
-        judged += [real] if noise else []  # its search limits the peaks of both
-    for loop in judged:
+    notes = []
+    for loop in (check, check_loop(C, program.plant(wc), wc)) if T else (check,):
         if not loop.stable or max(loop.Ms, loop.Mt) > _PEAK_TOLERANCE * Ms:
             raise ValueError(f"the search failed: the design it found has peaks of {loop.Ms:.3g} (S) and {loop.Mt:.3g} (T), "
                              f"above the limit of {Ms:g}. A robust design may still exist. Try another Ms, or give a wc.")
@@ -567,7 +565,7 @@ def _least_load_error(L, kind, Ms, filter_ratio, T, Mn, noise, H2, filter) -> tu
         C.Kp, C.Ki, C.Kd, C.Tf, C.kind, requested=kind, wc=max((w for w, _ in check.crossovers), default=wc),
         target_margin=None, placement=None, phase_needed=None, check=check, method=method, citation=citation,
         references=references, notes=tuple(alerts + notes), iae=load_error(C, plant), Ms_limit=Ms, Mn_limit=Mn, T=T,
-        noise=ratio if T else None, noise_limit=noise, H2=h2_norm(C, plant, wc), H2_limit=H2, filter=C.filter), alerts
+        noise=noise_ratio(C, program, wc) if T else None, noise_limit=noise, H2=h2_norm(C, plant, wc), H2_limit=H2, filter=C.filter), alerts
 
 
 def _no_limit(plant, kind, Mn) -> str:
@@ -595,21 +593,25 @@ def _too_quiet(kind, Ms, name, limit, lowest) -> str:
             f"so try {name}={_round_up(1.02 * lowest)} or more. A higher Ms may also help.")
 
 
-def _nothing_robust(plant, kind, Ms, filter_ratio, lowest, T) -> str:
-    """The message for when no design meets the limit on the peaks."""
+def _nothing_robust(L, plant, program, kind, Ms, filter_ratio, lowest, limit) -> str:
+    """The message for when no design meets the limit on the peaks. ``plant``
+    includes the delay of the ``program``, and ``L`` doesn't. ``limit`` is the
+    name of the limit on the noise, if there is one."""
     if not np.isfinite(lowest):
         message = f"found no {kind.upper()} controller that makes the closed loop stable. "
         if np.isfinite(least_peak(-plant, kind, filter_ratio)):
             return message + _NEGATE
-        if kind == "pi" and np.isfinite(least_peak(plant, "pidf", filter_ratio)):
+        if kind == "pi" and np.isfinite(least_peak(plant, "pidf", filter_ratio, program=program)):
             return message + "A PIDF can, so ask for that."
+        if program and np.isfinite(least_peak(as_tf(L, 1 / program.T), "pidf", filter_ratio)):
+            return message + f"T = {program.T:g} s is too long for this plant. Try a shorter one."
         return message + "Check the model L."
     message = (f"found no {kind.upper()} controller that keeps the peaks of S and T at or below {Ms:g}. "
                f"The lowest peak found is {lowest:.2f}")
     needed = np.ceil(102 * lowest) / 100
     if needed <= _MAX_PEAK:
-        return f"{message}, so try Ms={needed:g} or more."
-    help = "A shorter T would help." if T else "If L has a delay, a smaller one would help."
+        return f"{message}, so try Ms={needed:g} or more." + (f" Then {limit} may have to be higher too." if limit else "")
+    help = "A shorter T would help." if program else "If L has a delay, a smaller one would help."
     return f"{message}, and the highest limit allowed is {_MAX_PEAK:g}. {help}"
 
 

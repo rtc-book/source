@@ -101,19 +101,19 @@ print(C.report())
 This prints:
 
 ```text
-PIDF: Kp = 0.793987, Ki = 8.94996, Kd = 0.109457, Tf = 0.00819727
+PIDF: Kp = 0.753808, Ki = 8.00044, Kd = 0.104057, Tf = 0.00859887
 Asked for a PIDF with peaks of S and T of at most 1.4, got a PIDF.
-Load error (IAE) 0.2158, crossover 40.66 rad/s, phase margin 55.5°, Ms 1.40, Mt 1.40, stable
-The loop goes unstable if its gain rises by a factor of 8.92 or falls by a factor of 4.12.
-Fast noise: a sudden measurement error of 1 moves the output by 11 (Mn is 14.1)
-Random noise: its rms in the output is 13.2 times that in the measurement, at T = 0.005 s
+Load error (IAE) 0.2341, crossover 38.76 rad/s, phase margin 55.3°, Ms 1.40, Mt 1.40, stable
+The loop goes unstable if its gain rises by a factor of 9.32 or falls by a factor of 4.16.
+Fast noise: a sudden measurement error of 1 moves the output by 10.1 (Mn is 12.9)
+Random noise: its rms in the output is 12 times that in the measurement, at T = 0.005 s
 Method: least IAE with the Nyquist curve outside the Ms and Mt circles, filter pole at 3 wc
 Sources: Garpinger & Hägglund (2008); Garpinger (2009), chapter 4
 ```
 
 - A higher `Ms`, up to 2, gives a faster loop that is less robust.
 - `C.iae` is the load error. Designs with a given crossover have it too, so you can compare the two.
-- With `T`, the tuner also checks the loop as a program, with the controller converted by Tustin's method. If the program is clearly less robust than the design, the report has a note. If it is unstable, you get a `ValueError`.
+- With `T`, the peaks of S and T are at most `Ms` for the real program too, with the controller converted by Tustin's method. With a given crossover, the tuner checks the program and tells you if it is less robust than the design.
 - If your loop has another delay, put it in `L` with `control.pade`.
 - `T` doesn't go with a `"PID"`. Without a filter it can't run as a program, so ask for a `"PIDF"`.
 - If the plant doesn't limit the gain, or no design is robust enough, the `ValueError` says what to change.
@@ -122,7 +122,7 @@ Sources: Garpinger & Hägglund (2008); Garpinger (2009), chapter 4
 
 The controller also reacts to errors in the measurement, so its output is never quite still. You don't have to do anything about that, but you can if the output jumps too much:
 
-1. Look at the line "Fast noise" in the report. The design above moves the output by 11 V for a sudden error of 1 rad. One count of the motor's encoder is 2π/2048 = 0.00307 rad, so it moves the output by 34 mV.
+1. Look at the line "Fast noise" in the report. The design above moves the output by 10.1 V for a sudden error of 1 rad. One count of the motor's encoder is 2π/2048 = 0.00307 rad, so it moves the output by 31 mV.
 2. If that is too much, ask for a lower `Mn` than the report gives. Here it is half:
 
 ```python
@@ -134,25 +134,25 @@ This prints:
 
 ```text
 Asked for a PIDF with peaks of S and T of at most 1.4 and an Mn of at most 7, got a PIDF.
-Load error (IAE) 0.3184, crossover 28.73 rad/s, phase margin 50.2°, Ms 1.40, Mt 1.40, stable
-The loop goes unstable if its gain rises by a factor of 12.3 or falls by a factor of 5.92.
-Fast noise: a sudden measurement error of 1 moves the output by 5.86 (Mn is 7)
+Load error (IAE) 0.3199, crossover 28.68 rad/s, phase margin 50.3°, Ms 1.40, Mt 1.40, stable
+The loop goes unstable if its gain rises by a factor of 12.3 or falls by a factor of 5.9.
+Fast noise: a sudden measurement error of 1 moves the output by 5.87 (Mn is 7)
 Random noise: its rms in the output is 6.62 times that in the measurement, at T = 0.005 s
 Method: least IAE with the Nyquist curve outside the Ms and Mt circles and Kp + Kd/Tf at most 7, filter found by the search
 Sources: Garpinger & Hägglund (2008); Garpinger (2009), chapter 4; Šekara & Mataušek (2012), eq. 4; Garpinger (2015), eq. 3.12
 ```
 
-One count now moves the output by 18 mV. The price is a higher load error, 0.318 instead of 0.216.
+One count now moves the output by 18 mV. The price is a higher load error, 0.320 instead of 0.234.
 
 - If you already know how far the output may jump, divide that by the size of the error. For 50 mV per count, use `Mn=0.05 / (2 * np.pi / 2048)`. The program's jump is usually a little lower than that.
-- With `Mn`, the search also finds the filter, so leave out `filter_ratio`. That can help even if the noise is fine: `Mn=C.Mn`, with the C of the first design, keeps the same number and lowers the load error from 0.216 to 0.135.
+- With `Mn`, the search also finds the filter, so leave out `filter_ratio`. That can help even if the noise is fine: `Mn=C.Mn`, with the C of the first design, keeps the same number and lowers the load error from 0.234 to 0.152.
 - `Mn` applies only without a crossover. `C.Mn` is the value of any design, also of one with a crossover.
 - If a PIDF can't use the derivative part under your limit, you get a PI and a warning. If no design meets it, the `ValueError` gives an `Mn` that works, if there is one.
 - [A primer on Mn](https://github.com/rtc-book/source/blob/main/python/rtcbook/docs/pid-tuning.md#a-primer-on-mn) explains the theory and what `Mn` doesn't cover. You don't need it to use `Mn`.
 
 ### Less random noise (optional)
 
-`Mn` suits errors that come in steps, such as an encoder's counts. An analog sensor has random noise instead. For that, use the line "Random noise" in the same way: the first design's output has 13.2 times the noise of the measurement, so ask for less with `noise`.
+`Mn` suits errors that come in steps, such as an encoder's counts. An analog sensor has random noise instead. For that, use the line "Random noise" in the same way: the first design's output has 12 times the noise of the measurement, so ask for less with `noise`.
 
 ```python
 C = rtcbook.pidtune(GP, "PIDF", T=0.005, noise=6)                        # load error 0.363

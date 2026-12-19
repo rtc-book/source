@@ -74,9 +74,14 @@ class Program:
         A = 2 * np.linalg.solve(plus_one, less_one)
         self._model = A, 2 * X - A @ X, C, D - C @ X
 
-    def plant(self, wc: float) -> ct.TransferFunction:
-        """The plant in ``w``, as a transfer function that is accurate around ``wc``."""
+    def plant(self, wc: float | None = None) -> ct.TransferFunction:
+        """The plant in ``w``, as a transfer function that is accurate around
+        ``wc``, or else around the plant's own poles."""
         A, B, C, D = self._model
+        if wc is None:
+            own = np.abs(np.linalg.eigvals(A)) / self.T if len(A) else np.empty(0)
+            own = own[own > 1e-9 * np.max(own, initial=0.0)]
+            wc = float(np.exp(np.mean(np.log(own)))) if len(own) else 1 / self.T
         return as_tf(ct.ss(A / self.T, B, C / self.T, D), wc)
 
     def response(self, w: np.ndarray) -> np.ndarray:
@@ -125,22 +130,31 @@ def weights(w: np.ndarray, T: float | None = None) -> np.ndarray:
 
 
 def program_jump(C: PID, T: float) -> float:
-    """How far the program's output moves at most when the measurement jumps by
-    1, without the integral part. It is :attr:`PID.jump` for the program: a
-    filter that is fast for the sample period lets less through than that."""
+    """How far the program's output moves when the measurement jumps by 1, at
+    the sample where the proportional and derivative parts move it most. With a
+    filter on the derivative that is the first sample. The integral part counts
+    up to there, and goes on from there for as long as the error lasts. A filter
+    that is fast for the sample period lets less through than :attr:`PID.jump`.
+    """
     if not C.Kd:
-        return abs(C.Kp)
+        return abs(C.Kp + C.Ki * T / 2)
     if not C.Tf:
-        return 2 * abs(C.Kd) / T + abs(C.Kp)  # Tustin's derivative alternates between +-2 Kd/T from then on
+        return 2 * abs(C.Kd) / T + abs(C.Kp) + abs(C.Ki) * T / 2  # Tustin's derivative alternates between +-2 Kd/T
     if C.Tf > 1e4 * T:
-        return C.jump
+        return PID.jump.fget(C) + abs(C.Ki) * T / 2
     num, den = (np.trim_zeros(c, "b") for c in polynomials(C.Kp, 0.0, C.Kd, C.Tf, C.filter))
     # p(s) with s = (2/T) (z - 1)/(z + 1), times (z + 1)^n
     n = len(den) - 1
     num, den = (sum(c * (2 / T) ** k * np.real(np.poly([1.0] * k + [-1.0] * (n - k)))
                     for k, c in enumerate(p[::-1])) for p in (num, den))
     samples = int(4 * C.Tf / T) + 10
-    return float(np.max(np.abs(lfilter(num, den, np.ones(samples)))))
+    output = lfilter(num, den, np.ones(samples))
+    k = int(np.argmax(np.abs(output)))
+    # The integral part by the trapezoidal rule, of the measurement as it is or as filtered
+    seen = np.ones(k + 1)
+    if C.filter == "measurement":
+        seen = lfilter(np.poly([-1.0] * n), den, seen)
+    return float(abs(output[k] + C.Ki * T * (np.sum(seen) - seen[-1] / 2)))
 
 
 def noise_ratio(C: PID, program: Program, wc: float) -> float:

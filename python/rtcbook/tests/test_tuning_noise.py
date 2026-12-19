@@ -74,14 +74,19 @@ def test_largest_output_after_a_jump():
 @pytest.mark.parametrize("filter", ["derivative", "measurement"])
 @pytest.mark.parametrize("Tf", [1e-4, 1e-3, 5e-3, 0.1, 2.0])
 def test_largest_output_of_a_program_after_a_jump(filter, Tf):
+    """The integral part counts up to the sample where the others are highest."""
     T, C = 5e-3, PID(0.8, 0, 0.08, Tf, "pidf", filter=filter)
-    y = ct.step_response(ct.sample_system(C.tf, T, "tustin"), np.arange(4000) * T).outputs
+    y, with_integral = (ct.step_response(ct.sample_system(D.tf, T, "tustin"), np.arange(4000) * T).outputs
+                        for D in (C, PID(0.8, 20, 0.08, Tf, "pidf", filter=filter)))
     assert program_jump(C, T) == pytest.approx(np.max(np.abs(y)), rel=1e-6)
     assert program_jump(C, T) < 1.001 * C.jump and program_jump(C, 1e-4 * Tf) == pytest.approx(C.jump, rel=1e-3)
+    jump = program_jump(PID(0.8, 20, 0.08, Tf, "pidf", filter=filter), T)
+    assert jump == pytest.approx(with_integral[np.argmax(np.abs(y))], rel=1e-6) and jump > program_jump(C, T)
 
 
 def test_largest_output_of_other_programs_after_a_jump():
-    assert program_jump(PID(0.8, 3, 0, 0, "pi"), 0.1) == 0.8 and program_jump(PID(0, 3, 0, 0, "i"), 0.1) == 0
+    assert program_jump(PID(0.8, 3, 0, 0, "pi"), 0.1) == pytest.approx(0.95)
+    assert program_jump(PID(0, 3, 0, 0, "i"), 0.1) == pytest.approx(0.15)
 
 
 def test_second_form_in_a_header(tmp_path):

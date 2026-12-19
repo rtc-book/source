@@ -367,7 +367,7 @@ def test_020_design_is_still_available(motor):
 def test_docstring_example():
     result = doctest.testmod(tune)
     assert result.failed == 0 and result.attempted > 0
-    assert rtcbook.__version__ == "0.5.0"
+    assert rtcbook.__version__ == "0.6.0"
 
 
 # --- without a crossover --------------------------------------------------
@@ -644,14 +644,18 @@ def same_gains(C, D):
 
 
 def test_sample_period_gives_the_design_of_the_delay_in_the_plant(motor, delayed_motor):
-    for args, kwargs in ((("PIDF",), {}), (("PIDF", 40.0), {}), (("PI",), {"Ms": 1.7}), (("PIDF",), {"Mn": 7.0})):
-        C, D = quiet(motor, *args, T=T5, **kwargs), quiet(delayed_motor, *args, **kwargs)
-        assert same_gains(C, D) and (C.iae, C.check, C.notes) == (D.iae, D.check, D.notes)
-        assert C.T == T5 and D.T is None and D.noise is None and 0 < C.noise < np.inf
-        # The report has one line more, and for a PIDF another number for the jump.
-        ours, theirs = C.report().splitlines(), D.report().splitlines()
-        assert [a for a in ours if a not in theirs] == ours[3 if C.kind == "pidf" else 4:5] and len(ours) == len(theirs) + 1
-        assert ours[3].startswith("Fast noise") and ours[4].startswith("Random noise")
+    """With a given crossover, it is the same. Without one, the program's peaks
+    count as well, so it can have a little more load error."""
+    C, D = quiet(motor, "PIDF", 40.0, T=T5), quiet(delayed_motor, "PIDF", 40.0)
+    assert same_gains(C, D) and (C.iae, C.check, C.notes) == (D.iae, D.check, D.notes)
+    assert C.T == T5 and D.T is None and D.noise is None and 0 < C.noise < np.inf
+    # The report has one line more, and another number for the jump.
+    ours, theirs = C.report().splitlines(), D.report().splitlines()
+    assert [a for a in ours if a not in theirs] == ours[3:5] and len(ours) == len(theirs) + 1
+    assert ours[3].startswith("Fast noise") and ours[4].startswith("Random noise")
+    for args, options in ((("PIDF",), {}), (("PI",), {"Ms": 1.7}), (("PIDF",), {"Mn": 7.0})):
+        C, D = quiet(motor, *args, T=T5, **options), quiet(delayed_motor, *args, **options)
+        assert C.kind == D.kind and 0.999 * D.iae < C.iae < 1.1 * D.iae and C.notes == D.notes
 
 
 def test_report_of_a_program(motor):
@@ -659,10 +663,10 @@ def test_report_of_a_program(motor):
         warnings.simplefilter("error")
         C = pidtune(motor, "PIDF", T=T5)
     assert C.report().splitlines()[3:5] == [
-        "Fast noise: a sudden measurement error of 1 moves the output by 11 (Mn is 14.1)",
-        "Random noise: its rms in the output is 13.2 times that in the measurement, at T = 0.005 s"]
-    assert C.noise == pytest.approx(13.17, abs=0.01) and C.noise_limit is None and C.H2 == np.inf
-    assert C.jump == pytest.approx(11.03, abs=0.02) and C.notes == ()
+        "Fast noise: a sudden measurement error of 1 moves the output by 10.1 (Mn is 12.9)",
+        "Random noise: its rms in the output is 12 times that in the measurement, at T = 0.005 s"]
+    assert C.noise == pytest.approx(12.0, abs=0.02) and C.noise_limit is None and C.H2 == np.inf
+    assert C.jump == pytest.approx(C.Kp + C.Ki * T5 / 2 + C.Kd / (C.Tf + T5 / 2), rel=1e-9) and C.notes == ()
 
 
 def test_reports_with_a_limit_on_random_noise(motor):
@@ -731,7 +735,7 @@ def test_combinations_that_are_refused(motor):
 def test_limit_on_random_noise_that_only_a_simpler_type_needs():
     with pytest.warns(UserWarning, match="found no PIDF with less load error than an integrator, so this is an integrator"):
         C = pidtune(PLANTS["osc"][0], "PIDF", T=0.1, noise=0.02)
-    assert C.kind == "i" and C.filter is None and C.noise <= 0.02002 and "Fast noise: an integrator" in C.report()
+    assert C.kind == "i" and C.filter is None and C.noise <= 0.02002 and f"moves the output by {C.Ki * 0.05:.3g}" in C.report()
     assert C.iae > quiet(PLANTS["osc"][0], "PIDF", T=0.1, noise=0.02, filter="measurement").iae
     assert pidtune(PLANTS["lag4"][0], "PI", T=0.5, noise=0.3).noise <= 0.3003
 
@@ -756,34 +760,80 @@ def program_peak(C, L, T):
     return np.max(np.maximum(1, np.abs(loop)) / np.abs(1 + loop))
 
 
+def test_peaks_of_a_program_are_within_the_limit(motor):
+    """Also for first-order plants, whose gain stays high up to half the sample
+    rate, with every kind of limit on the noise."""
+    p = parameters("T1a", examples=True)
+    speed, lag = ct.tf([p.Ka * p.Km], [p.J, p.B]), PLANTS["lag1"][0]
+    for L, T, Ms, options in ((lag, 0.002, 2.0, {}), (lag, 0.1, 1.8, {}), (lag, 0.5, 1.4, {"Mn": 200.0}), (speed, T5, 1.4, {}),
+                              (speed, T5, 1.7, {}), (motor, T5, 1.4, {"H2": 300.0, "filter": "measurement"}),
+                              (PLANTS["unst"][0], 0.1, 1.8, {}), (PLANTS["osc"][0], 1.0, 1.8, {})):
+        C = quiet(L, "PIDF", T=T, Ms=Ms, **options)
+        assert C.stable and max(C.Ms, C.Mt, program_peak(C, L, T)) <= 1.005 * Ms
+        assert check_loop(C, Program(L, T).plant(C.wc), C.wc).stable
+        assert not any("program" in n for n in C.notes)
+
+
 def test_program_that_is_less_robust_than_the_design():
-    """A first-order lag, whose gain stays high up to half the sample rate. The
-    advice in the notes works."""
+    """With a given crossover, a note or a warning says so, and its advice works."""
     L = PLANTS["lag1"][0]
     C = quiet(L, "PIDF", 1.0, T=0.8)
     peak = program_peak(C, L, 0.8)
     assert peak > 1.1 * max(C.Ms, C.Mt)
-    assert C.notes[-1] == (f"the program is less robust than the design: at T = 0.8 s its highest peak of S and T is {peak:.2f} "
-                           f"instead of {C.Ms:.2f}. A shorter T or a lower wc brings them together")
+    text = ("the program is less robust than the design: at T = {:g} s its highest peak of S and T is {:.2f} instead of {:.2f}. "
+            "A shorter T or a lower wc brings them together")
+    assert C.notes[-1] == text.format(0.8, peak, C.Ms)
     assert not any("less robust" in n for n in quiet(L, "PIDF", 1.0, T=0.4).notes + quiet(L, "PIDF", 0.5, T=0.8).notes)
+    L = PLANTS["unst"][0]
+    with pytest.warns(UserWarning, match="pidtune: the program is less robust than the design"):
+        C = pidtune(L, "PIDF", 3.0, T=0.26)
+    peak = program_peak(C, L, 0.26)
+    assert peak > 10 and C.notes[0] == text.format(0.26, peak, max(C.Ms, C.Mt))
 
-    C = quiet(L, "PIDF", Ms=1.8, T=0.1)
-    assert program_peak(C, L, 0.1) > 5 and program_peak(quiet(L, "PIDF", Ms=1.8, T=0.05), L, 0.05) > 5
-    advice = float(C.notes[-1].split("With noise=")[1].split()[0])
-    assert C.noise <= advice < 1.01 * C.noise
-    D = quiet(L, "PIDF", Ms=1.8, T=0.1, noise=advice)
-    assert program_peak(D, L, 0.1) <= 1.005 * 1.8 and not any("less robust" in n for n in D.notes)
+
+def test_slow_plants_with_a_short_sample_period():
+    """The filter is more than 10,000 sample periods slow, or the plant's gain
+    at the sample rate is lost in rounding."""
+    heater = ct.tf([2], [36000, 660, 1])
+    C = quiet(heater, "PIDF", 0.005, T=0.005)
+    assert C.Tf > 1e4 * C.T and C.jump == pytest.approx(C.Mn, rel=1e-3) and "Fast noise" in C.report()
+    C = quiet(heater, "PIDF", T=0.001, noise=0.1, filter="measurement")
+    assert C.Tf > 1e4 * C.T and C.noise == pytest.approx(0.1, rel=1e-3) and "Fast noise" in C.report()
+    L = PLANTS["lag4"][0]
+    for T in (1e-4, 1e-6):
+        C = quiet(L, "PI", T=T, noise=0.5)
+        assert C.noise <= 0.5005 and C.iae == pytest.approx(quiet(L, "PI").iae, rel=0.01)
+
+
+def test_plants_with_as_many_zeros_as_poles():
+    s = ct.tf("s")
+    for options, name in (({}, "H2"), ({"T": 0.1}, "noise")):
+        with pytest.raises(ValueError, match=f"The lowest {name} found is") as error:
+            pidtune((s + 2) / (s - 1), "PIDF", filter="measurement", **options, **{name: 0.1})
+        advice = float(str(error.value).split(f"try {name}=")[1].split()[0])
+        assert quiet((s + 2) / (s - 1), "PIDF", filter="measurement", **options, **{name: advice}).stable
+    with pytest.raises(ValueError, match="tune -L and negate the gains"):
+        pidtune(-(s + 2) / (s + 1), "PIDF", H2=1, filter="measurement")
+    C = quiet((s + 2) / (s + 1), "PI", T=0.1)
+    assert C.jump == pytest.approx(C.Kp + C.Ki * 0.05) and f"moves the output by {C.jump:.3g} (Mn is {C.Mn:.3g})" in C.report()
+
+
+def test_messages_for_a_sample_period_that_is_too_long():
+    L = ct.tf([1], [1, -1])
+    for kind, T, options in (("PI", 3.33, {"noise": 0.95}), ("PIDF", 5.0, {})):
+        with pytest.raises(ValueError, match=f"makes the closed loop stable. T = {T:g} s is too long for this plant. Try a shorter one"):
+            pidtune(L, kind, T=T, **options)
+    L = ct.tf([0.08306], [0.0043839, 0.0733228, 0.1773787, -1])
+    with pytest.raises(ValueError, match="so try Ms=1.8 or more. Then noise may have to be higher too"):
+        pidtune(L, "PIDF", T=0.0562, Ms=1.2, noise=76.4, filter="measurement")
 
 
 def test_design_that_is_unstable_as_a_program():
-    """Only the delay of half a sample is in the design. A fast filter then
-    makes the program unstable, and the advice in the error helps."""
-    L = PLANTS["lag1"][0]
-    with pytest.raises(ValueError, match=r"stable, but not as a program with T = 0.5 s. Limit the random noise with noise"):
-        quiet(L, "PIDF", T=0.5, Mn=200.0)
-    C = quiet(L, "PIDF", T=0.5, noise=200.0)
-    real = check_loop(C, Program(L, 0.5).plant(2.0), 2.0)
-    assert real.stable and max(real.Ms, real.Mt) <= 1.4 * 1.005
+    """With a given crossover, only the delay of half a sample is in the design."""
+    L = PLANTS["unst"][0]
+    with pytest.raises(ValueError, match="stable, but not as a program with T = 0.28 s. Try a shorter T or a lower wc"):
+        quiet(L, "PIDF", 3.0, T=0.28)
+    assert quiet(L, "PIDF", 3.0, T=0.14).stable
 
 
 def test_plants_without_a_limit_of_their_own(motor):
