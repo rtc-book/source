@@ -160,7 +160,7 @@ C = rtcbook.pidtune(GP, "PIDF", T=0.005, noise=6, filter="measurement")  # load 
 ```
 
 - `noise` needs `T`, because the noise in the output depends on how often the program samples.
-- `filter="measurement"` gives another kind of PIDF, with a second-order filter on the whole measurement. It helps against random noise if the program samples fast, more than about 40 times the crossover frequency, or if the limit is strict. It has no clear advantage against jumps.
+- `filter="measurement"` gives another kind of PIDF, with a second-order filter on the whole measurement. It helps against random noise if the program samples fast, more than about 40 times the crossover frequency, or if the limit is strict. It doesn't help against jumps: for the same random noise, its jumps are larger.
 - **That PIDF has another formula:** (Kp + Ki/s + Kd·s)/(Tf²s²/2 + Tf·s + 1). Don't put its gains into the formula of the other one. `print(C)` says which one it is, and `C.tf` is right for both. In the C header it has two biquads instead of one.
 - `H2=...` instead of `noise` limits the H2 norm of C·S, the measure of noise in most papers. It needs no `T`, and only works with `filter="measurement"`. Use it to compare a design with published ones.
 - [Part 4 of the method note](https://github.com/rtc-book/source/blob/main/python/rtcbook/docs/pid-tuning.md#part-4-a-limit-on-random-noise) explains the two measures and the filter.

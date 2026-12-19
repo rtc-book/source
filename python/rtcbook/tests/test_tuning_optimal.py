@@ -540,6 +540,16 @@ def test_designs_with_a_limit_on_random_noise(name, filter):
         assert before <= 1.002 * load_error(tied, P)
 
 
+def test_limit_on_random_noise_that_does_not_matter():
+    """The best design has a slow filter, which the starts with fast ones must
+    not crowd out."""
+    L, T = 1 / (S * (S + 1.1) * (S**2 + 0.36 * S + 11.7)), 0.38
+    P, program = L * hold_delay(T), Program(L, T)
+    C = least_error(P, "pidf", 1.2, random=RandomNoise(1e3, program))
+    assert noise_ratio(C, program, 1.0) < 500
+    assert load_error(C, P) <= 1.002 * load_error(least_error(P, "pidf", 1.2, Mn=1e3), P)
+
+
 @pytest.mark.parametrize("P, norms", [(PLANTS["motor"][0], (1e-3, 1.0, 1e6)), ((S + 2) / (S + 1), (1e-3, 1.0, 1e3))])
 def test_limit_on_the_norm_is_enough_for_any_plant(P, norms):
     """The motor without a delay, and a plant with as many zeros as poles."""

@@ -16,9 +16,8 @@ from rtcbook import parameters, pidtune
 PROCESSES = ((1, (0.3,)), (1, (8.0,)), (2, (0.02,)), (2, (1.5,)), (3, (2.0,)), (5, (0.1,)), (6, (0.99, 0.01)), (7, (1.0, 0.0, 1.0)))
 OTHERS = {"integrator with a delay": ([1], [1, 0], 0.1), "resonance with a delay": ([1], [1, 0.2, 1], 0.1),
           "resonance and lag": ([1], [1, 1.2, 1.2, 1], 0), "right-half-plane zero": ([-1, 1], [1, 2, 1], 0)}
-RATES = (12, 30, 80, 200, 800)  # the sample rate over the crossover of the design without T
+RATES = (12, 30, 80, 200, 800)  # the sample rate over the crossover of the design without T or a limit
 LEVELS = (2.0, 1.0, 0.3)  # the limit on the noise over that of the design without one
-BINS = (0, 20, 40, 80, 160, 400, np.inf)
 
 
 def plants() -> dict[str, ct.TransferFunction]:
@@ -47,7 +46,7 @@ def compare(job) -> list[dict]:
         T = 2 * np.pi / (rate * pidtune(L, "PIDF").wc)
     default, rows = pidtune(L, "PIDF", T=T).noise, []
     for level in levels:
-        row = {"plant": name, "T": T, "level": level, "noise": level * default}
+        row = {"plant": name, "rate": rate, "T": T, "level": level, "noise": level * default}
         for filter in ("derivative", "measurement"):
             C = pidtune(L, "PIDF", T=T, noise=level * default, filter=filter)
             row[filter] = {"kind": C.kind, "iae": C.iae, "jump": C.jump, "wc": C.wc, "Tf": C.Tf, "noise": C.noise, "H2": C.H2}
@@ -68,17 +67,22 @@ def main():
         with open(args.save, "w") as file:
             json.dump(rows, file, indent=1)
 
-    def ratio(row, what):
-        return row["measurement"][what] / row["derivative"][what]
+    report(rows)
 
-    print("With the filter on the measurement, over the filter on the derivative, at the same noise:")
-    print("sample rate over crossover | designs | load error: median, lowest, highest | jump: median")
-    for low, high in zip(BINS, BINS[1:]):
-        some = [r for r in rows if low <= 2 * np.pi / r["T"] / r["derivative"]["wc"] < high]
-        if some:
-            errors = [ratio(r, "iae") for r in some]
-            print(f"{low:g} to {high:g} | {len(some)} | {np.median(errors):.2f}, {min(errors):.2f}, {max(errors):.2f} | "
-                  f"{np.median([ratio(r, 'jump') for r in some]):.2f}")
+
+def report(rows):
+    def ratios(rate, level, what):
+        return [r["measurement"][what] / r["derivative"][what] for r in rows if (r["rate"], r["level"]) == (rate, level)]
+
+    print("With the filter on the measurement, over the filter on the derivative, at the same noise.")
+    print("For each limit: the median, lowest and highest load error, and the median jump")
+    print("sample rate over crossover | " + " | ".join(f"{level:g} times the noise" for level in LEVELS))
+    for rate in RATES:
+        cells = []
+        for level in LEVELS:
+            errors, jumps = ratios(rate, level, "iae"), ratios(rate, level, "jump")
+            cells.append(f"{np.median(errors):.2f} ({min(errors):.2f} to {max(errors):.2f}), {np.median(jumps):.1f}" if errors else "-")
+        print(f"{rate} | " + " | ".join(cells))
     print("the motor at 5 ms:")
     for r in sorted((r for r in rows if r["plant"] == "motor"), key=lambda r: -r["level"]):
         print(f"  noise {r['noise']:.3g}: load error {r['derivative']['iae']:.4g} and {r['measurement']['iae']:.4g}, "
@@ -87,7 +91,7 @@ def main():
     some = [(r["measurement"]["Tf"] / r["T"], np.sqrt(r["T"]) * r["measurement"]["H2"] / r["measurement"]["noise"])
             for r in rows if r["measurement"]["kind"] == "pidf"]
     print("sqrt(T) times the H2 norm over the noise, by the filter time in sample periods:")
-    for low, high in ((0, 1), (1, 2), (2, 5), (5, np.inf)):
+    for low, high in ((0, 0.5), (0.5, 1), (1, 2), (2, 5), (5, np.inf)):
         ratios = [x for t, x in some if low <= t < high]
         if ratios:
             print(f"  {low} to {high:g}: {len(ratios)} designs, {min(ratios):.3g} to {max(ratios):.3g}")

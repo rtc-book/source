@@ -69,6 +69,7 @@ _LOW_RATIOS = (0.003, 0.01)  # more of them if the noise is limited; they are fo
 _FILTERS = (0.03, 0.1, 0.3, 1.0, 4.0, 15.0, 60.0, 300.0, 3000.0)  # Td/Tf in the scan, if the noise is limited
 _STARTS = 3  # how many of the ratios to search from
 _FILTER_STARTS = 6  # the same if the noise is limited, each with another Td/Tf
+_SAME = 0.005  # two starts with the same times Ti and Td and load errors this close lead to the same design
 _TOP_PEAK = 2.0  # the unit of the peaks when the limit is being looked for
 _MAX_STEPS = 50_000  # in one stretch of time of a load error
 _ROUNDS = 6  # how often the search may be repeated with more frequencies
@@ -796,6 +797,11 @@ class _Search:
         # Neighbours lead to the same design, so take the best point for each ratio Td/Tf.
         best_of = {}
         for point in scanned:
+            # If the noise is far below its limit, all fast filters give nearly the same design. One of them is
+            # enough, and the others would crowd out the slow ones.
+            if self.random and any(np.allclose(point[1:3], other[1:3]) and point[0] < (1 + _SAME) * other[0]
+                                   for other in best_of.values()):
+                continue
             best_of.setdefault(round(np.log(point[2] / point[3]), 6), point)
         return list(best_of.values())[:_FILTER_STARTS]
 

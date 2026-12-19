@@ -192,6 +192,13 @@ def compare(job) -> dict:
     allowed = stable and peak < TOLERANCE and noise < TOLERANCE
     row["separate"] = load_error(other, P) if allowed else np.inf
     row.update(separate_stable=stable, separate_peak=peak, separate_noise=noise)
+    if row["separate"] < 0.99 * row["ours"]:
+        # Near the edge of what is possible, the load error depends so much on the limits that the tolerance
+        # matters. So tune again, with the limits that the separate design reached.
+        most *= max(1, noise)
+        limit = {"Mn": most} if measure == "Mn" else {"random": RandomNoise(most, program), "filter": filter}
+        again = least_error(P, kind, Ms * max(1, peak), **limit)
+        row["ours_again"] = load_error(again, P) if again else np.inf
     return row
 
 
@@ -225,7 +232,8 @@ def main():
     worse = [r for r in ours if r["separate"] < 0.99 * r["ours"]]
     print(f"the separate search better by more than 1%: {len(worse)}")
     for r in worse:
-        print(f"  seed {r['seed']}, {r['family']}, {r['kind']}, Ms {r['Ms']}: load error {r['separate'] / r['ours']:.3f} times ours")
+        print(f"  seed {r['seed']}, {r['family']}, {r['kind']}, Ms {r['Ms']}: load error {r['separate'] / r['ours']:.3f} times ours, "
+              f"{r['separate'] / r['ours_again']:.3f} times at the same limits")
 
 
 if __name__ == "__main__":
