@@ -1,4 +1,8 @@
-# Comparing `pidtune()` with published optimal designs
+# Validation of `pidtune()`
+
+These checks take too long for the tests, or need a file that isn't in this repository.
+
+## Comparing it with published optimal designs
 
 `published_optima.py` checks `rtcbook.pidtune()` without a crossover against the 1,072 optimal PI and PID designs in a report by Olof Garpinger. [The method note](../docs/pid-tuning.md#how-it-compares-with-published-optima) shows the result.
 
@@ -24,3 +28,20 @@ Options:
 - `--save results.json` writes every design to a file. It contains numbers from the report, so don't publish it.
 
 With `--pidf`, allow up to 45 minutes with 6 jobs on an M-series Mac.
+
+## Comparing the search with a separate one
+
+`random_plants.py` compares the search with a limit on the noise (`Mn`) with a separate one, on random plants with random limits. The separate search starts from random points and varies all the gains freely. [The method note](../docs/pid-tuning.md#comparison-with-a-separate-search) shows the result.
+
+In `python/rtcbook`, run
+
+```
+uv run python validation/random_plants.py
+```
+
+Options:
+
+- `--count 24` tries fewer plants. The default is 240.
+- `--first 1000` starts from another random seed. The default is 7000, which gives the plants of the note.
+- `--jobs 4` sets the number of processes that run at the same time.
+- `--save results.json` writes every result to a file.

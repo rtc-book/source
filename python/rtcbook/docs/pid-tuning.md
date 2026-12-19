@@ -246,9 +246,11 @@ Mn has the units of the output over those of the measurement: V/rad for the moto
 
 ### Three ways to read it
 
-- **A jump.** When the measurement jumps by 1, the output of C jumps by Mn.
-- **An error that alternates.** If you convert C with Tustin's method, the program's gain at half the sample rate is exactly Mn. So an error that changes sign at every sample is multiplied by Mn. One single jump moves a program's output a little less, by Kp + Ki·T/2 + Kd/(Tf + T/2) for a sample period T.
-- **Random noise.** If the error is random and independent from sample to sample, the rms of the output's noise is Mn times the rms of the error, or somewhat less. In a simulation of the motor at 5 ms it was 0.98 times that for Mn = 1 and 0.82 times that for Mn = 56.
+- **A jump.** When the measurement jumps by 1, the output of C jumps by Mn. A program's output jumps by Kp + Ki·T/2 + Kd/(Tf + T/2) if you convert C with Tustin's method for a sample period T. For a PI that is more than Mn, by Ki·T/2. For a PIDF with a fast filter it is less: 0.76 times Mn for the motor at 5 ms with Mn = 16.3.
+- **An error that alternates.** With Tustin's method, the program's gain at half the sample rate is exactly Mn. So an error that changes sign at every sample is multiplied by Mn.
+- **Random noise.** If the error is random and independent from sample to sample, it contains all frequencies up to half the sample rate, not only the high ones. So the rms of the output's noise depends on the whole loop:
+  - For the motor at 5 ms it is close to Mn times the rms of the error: 0.98 times that for Mn = 1, and 0.82 times that for Mn = 56.
+  - For a PI with a small Kp it can be much more than Mn says, because most of the noise passes through the integral part. For 1/(s + 1)⁴ with a sample period of 0.5 s, it is 2.4 times that for Mn = 0.1, and 10 times that for Mn = 0.02. An integrator has Mn = 0 and still passes noise.
 
 ### How to choose it
 
@@ -256,19 +258,28 @@ Divide the largest jump you accept in the output by the size of the sudden error
 
 For the motor, the encoder has 2048 counts per revolution, so one count is 2π/2048 = 0.00307 rad. If one count may move the output by 50 mV, then Mn = 0.05/0.00307 = 16.3 V/rad.
 
-For random noise, divide the rms that you accept in the output by the rms of the noise.
+For random noise, start with the rms that you accept in the output, divided by the rms of the noise. Then compute the ratio that the design really has. `L` must include the delay of half a sample (Part 2):
+
+```python
+T = 0.005                                   # the sample period
+w = np.linspace(0, np.pi / T, 10001)[1:-1]  # up to half the sample rate
+c = C.tf(2j / T * np.tan(w * T / 2))        # the program, if it uses Tustin's method
+ratio = np.sqrt(np.mean(np.abs(c / (1 + c * L(1j * w))) ** 2))
+```
+
+If `ratio` is too high, lower `Mn`. Once the design is almost an integrator, that hardly helps any more, but a lower `Ms` does. For 1/(s + 1)⁴ at 0.5 s, the ratio is 0.24 with `Mn=0.1` and still 0.20 with `Mn=0.02`. With `Ms=1.2` as well, it is 0.14.
 
 ### What it costs
 
 Less noise means more load error. These are the best designs for the motor, with the half-sample delay of a 5 ms period and peaks of at most 1.4:
 
-| Mn (V/rad) | Output jump for one encoder count | Load error (rad·s/V) | Crossover (rad/s) | Filter pole over crossover |
-|---|---|---|---|---|
-| 2 | 6 mV | 1.61 | 16 | 2.7 |
-| 5 | 15 mV | 0.488 | 25 | 2.9 |
-| 16.3 | 50 mV | 0.114 | 41 | 3.6 |
-| 32 | 98 mV | 0.054 | 53 | 4.2 |
-| 56 | 172 mV | 0.031 | 64 | 5.0 |
+| Mn (V/rad) | Mn times one encoder count | Jump in a program at 5 ms | Load error (rad·s/V) | Crossover (rad/s) | Filter pole over crossover |
+|---|---|---|---|---|---|
+| 2 | 6 mV | 6 mV | 1.61 | 16 | 2.7 |
+| 5 | 15 mV | 13 mV | 0.488 | 25 | 2.9 |
+| 16.3 | 50 mV | 38 mV | 0.114 | 41 | 3.6 |
+| 32 | 98 mV | 66 mV | 0.054 | 53 | 4.2 |
+| 56 | 172 mV | 100 mV | 0.030 | 64 | 5.0 |
 
 There are two reasons:
 
@@ -281,7 +292,7 @@ Under a strict limit the derivative part isn't worth its noise any more. Then th
 
 ### What it doesn't cover
 
-- **Slow errors.** Below the crossover the loop follows the measurement with its errors, whatever the controller is. Only a better sensor helps.
+- **Slow errors.** Below the crossover the loop follows the measurement with its errors, whatever the controller is. What helps is a better sensor, or a crossover below those errors.
 - **Where the noise stops.** Mn counts all high frequencies alike. If the noise ends not far above the crossover, a controller designed for that noise can do better. On 21 plants with noise up to 12 times the crossover, a PIDF designed for exactly that noise had 8% less load error (median), and 20% less at best.
 - **Roll-off.** \|C·S\| levels off at Mn instead of falling, because the filter acts on the derivative only. A second-order filter on the whole measurement would make it fall. This package doesn't have one.
 
@@ -292,7 +303,7 @@ Under a strict limit the derivative part isn't worth its noise any more. Then th
 | The ratio of the variances, σu²/σn² [5, eq. 3.7] | It is what you want to know, but you need the spectrum of the noise. |
 | The H2 norm of C·S [5, eq. 3.8] | It is the rms of the output for white noise without any limit in frequency. For a PIDF it is infinite, because \|C·S\| doesn't fall. It needs a controller with roll-off. |
 | The peak of \|C·S\| [5, eq. 3.10] | σu/σn is never above it, whatever the spectrum [13, eq. 24]. With integral action it is never below 1/\|L(0)\|, so on a plant without an integrator a strict limit can't be met. |
-| Mn [12] | It needs no spectrum, it is simple to compute, and you can read it as a jump. |
+| Mn [12] | It needs no spectrum, it is simple to compute, and you can read it as a jump. It leaves out the noise that passes through the integral part. |
 
 ## The method
 
@@ -320,7 +331,7 @@ With `Mn` there is a best design even for the motor without any delay, because M
 
 ### A limit that is too low
 
-An unstable plant needs a controller of some strength. If `Mn` is below that, the error gives the lowest Mn that was found, and a value that works.
+An unstable plant needs a controller of some strength. If `Mn` is below that, the error gives the lowest Mn that was found, and a value that works. If no `Mn` would help, it gives the lowest peak that was found instead.
 
 ### Comparison with published designs
 
@@ -335,10 +346,12 @@ Our formulas give the published load errors and Ms for the published gains.
 
 ### Comparison with a separate search
 
-We also compared the search with a separate one that starts from random points, on 221 random plants with random limits. They weren't used to choose any of the search's settings.
+We also compared the search with a separate one that starts from random points and varies all the gains freely. They got 240 random plants with random limits, which weren't used to choose any of the search's settings. For 221 of them there was a design, and for the other 19 neither search found one.
 
 - Both limits held for every design, within 0.3%.
 - The separate search was better by more than 1% for one plant, which has a light resonance and a notch. There its load error was 24% lower. The best design is in a region of allowed gains too narrow for this search to follow.
+
+The script is [`validation/random_plants.py`](../validation/README.md#comparing-the-search-with-a-separate-one).
 
 # Limits
 
@@ -347,7 +360,7 @@ We also compared the search with a separate one that starts from random points, 
 - It refuses a plant with a pole on the imaginary axis (other than s = 0) or to its right that one of its own zeros cancels. No controller can make that loop stable.
 - Pass a state-space model as it is. Converting it with `control.tf` first can lose accuracy, above all for a plant with a low gain.
 - Only designs with positive gains are considered. For a plant with a negative gain, tune −L and change the sign of the gains.
-- Without `wc`, a PI takes less than a second and a PIDF a few seconds. A plant with several light resonances, or a very sharp one (a damping ratio of 0.001, say), can take 10 seconds or more.
+- Without `wc`, a PI takes less than a second and a PIDF a few seconds. A plant with several light resonances, or a very sharp one (a damping ratio of 0.001, say), can take 10 seconds or more, and up to about 30 with `Mn`.
 
 MATLAB's `pidtune()` uses a different method, described in US patents 8,467,888 and 9,886,008. This package doesn't implement it, so its PID and PIDF gains differ from MATLAB's.
 
