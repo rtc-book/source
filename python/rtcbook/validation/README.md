@@ -31,7 +31,7 @@ With `--pidf`, allow up to 45 minutes with 6 jobs on an M-series Mac.
 
 ## Comparing the search with a separate one
 
-`random_plants.py` compares the search with a limit on the noise (`Mn`) with a separate one, on random plants with random limits. The separate search starts from random points and varies all the gains freely. [The method note](../docs/pid-tuning.md#comparison-with-a-separate-search) shows the result.
+`random_plants.py` compares the search with a limit on the noise with a separate one, on random plants with random limits. The separate search starts from random points and varies all the gains freely. The method note shows the results [for `Mn`](../docs/pid-tuning.md#comparison-with-a-separate-search) and [for `noise` and `H2`](../docs/pid-tuning.md#comparison-with-a-separate-search-1).
 
 In `python/rtcbook`, run
 
@@ -41,7 +41,21 @@ uv run python validation/random_plants.py
 
 Options:
 
+- `--limit noise` or `--limit H2` limits the random noise of a program or the H2 norm. The default is `Mn`.
+- `--filter measurement` designs PIDFs with the filter on the measurement, for `--limit noise`. `--limit H2` always does.
 - `--count 24` tries fewer plants. The default is 240.
 - `--first 1000` starts from another random seed. The default is 7000, which gives the plants of the note.
 - `--jobs 4` sets the number of processes that run at the same time.
 - `--save results.json` writes every result to a file.
+
+## Comparing the two filters
+
+`measurement_filter.py` designs a PIDF with each kind of filter at the same random noise, for 12 plants at five sample rates and for the motor of the book's section 8.5. [The method note](../docs/pid-tuning.md#when-it-helps) shows the result.
+
+In `python/rtcbook`, run
+
+```
+uv run python validation/measurement_filter.py
+```
+
+It has the options `--jobs` and `--save` too.

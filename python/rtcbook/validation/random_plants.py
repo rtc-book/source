@@ -11,10 +11,18 @@ import numpy as np
 from scipy.optimize import minimize
 
 from rtcbook.tuning import PID, check_loop
-from rtcbook.tuning.optimal import least_error, load_error
+from rtcbook.tuning.noise import Program, h2_norm, hold_delay, noise_ratio
+from rtcbook.tuning.optimal import RandomNoise, least_error, load_error
 
 FAMILIES = ("flexible", "two light resonances", "notch", "unstable", "right-half-plane zero", "lags")
+MEASURES = ("Mn", "noise", "H2")
 TOLERANCE = 1.003  # how far the separate search may be above a limit, because its penalty is soft
+
+
+def weights(x):
+    """For the integral of samples at ``x`` by the trapezoidal rule."""
+    steps = np.diff(x) / 2
+    return np.concatenate([steps, [0]]) + np.concatenate([[0], steps])
 
 
 def random_plant(rng, family) -> ct.TransferFunction:
@@ -47,10 +55,12 @@ def random_plant(rng, family) -> ct.TransferFunction:
     return P * ct.tf(*ct.pade(delay, 3)) if delay else P
 
 
-def separate_search(P, kind, Ms, Mn, ours, rng) -> PID:
+def separate_search(P, kind, Ms, measure, most, filter, program, ours, rng) -> PID:
     """The best of several Nelder-Mead searches over the logarithms of K, Ti,
     Td and Tf, with a penalty for breaking a limit. It doesn't find the allowed
     gains first, as the package does."""
+    # The same limit as a gain at high frequency, for the range of the starts
+    Mn = most if measure != "H2" else most / np.exp(np.mean(np.log(np.abs([p for p in P.poles() if abs(p) > 1e-9])))) ** 0.5
     n = 2 if kind == "pi" else 4
     corners = np.concatenate([P.poles(), P.zeros()])
     sizes = np.abs(corners)
@@ -67,20 +77,50 @@ def separate_search(P, kind, Ms, Mn, ours, rng) -> PID:
             w += [p.imag - away, p.imag + away]
     w = np.unique(np.concatenate(w))
     G = P(1j * w)
+    if measure == "noise":  # the program's frequencies, up to half the sample rate
+        T = program.T
+        f = np.union1d(np.geomspace(1e-5, 1, 600), np.linspace(0, 1, 600))[1:-1] * np.pi / T
+        f = np.union1d(f, (1 - np.geomspace(1e-9, 0.5, 600)) * np.pi / T)  # where a filter much faster than T has its peak
+        sharp = [2 / T * np.arctan(p.imag * T / 2) for p in program.plant(1 / T).poles() if p.imag > 0 and abs(p.real) < 0.3 * abs(p)]
+        f = np.unique(np.concatenate([f, *(x * (1 + np.linspace(-0.2, 0.2, 800)) for x in sharp)]))
+        f = f[f < np.pi / T]
+        s = 2j / T * np.tan(f * T / 2)
+        H, each = program.response(s.imag), weights(f) * T / np.pi
+    else:  # far enough up for the noise that a very fast filter lets through
+        f = np.union1d(w, np.geomspace(w[-1], 1e9 * fastest, 1500))
+        s, H, each = 1j * f, P(1j * f), weights(f) / np.pi
 
     def controller(x):
         K, Ti, *more = np.exp(np.clip(x, -40, 40))
-        return PID(K, K / Ti, K * more[0], more[1], "pidf") if more else PID(K, K / Ti, 0, 0, "pi")
+        return PID(K, K / Ti, K * more[0], more[1], "pidf", filter=filter) if more else PID(K, K / Ti, 0, 0, "pi")
+
+    def response(C, s):
+        if C.filter == "measurement":
+            return (C.Kp + C.Ki / s + s * C.Kd) / (1 + s * C.Tf + (s * C.Tf) ** 2 / 2)
+        return C.Kp + C.Ki / s + s * C.Kd / (1 + s * C.Tf)
+
+    def peak(loop):
+        return np.max(np.maximum(1, np.abs(loop)) / np.abs(1 + loop))
+
+    def noise(C):
+        """The noise over its limit, and the program's peak."""
+        if measure == "Mn":
+            return C.Mn / most, 0
+        c = response(C, s)
+        size = np.sqrt(np.sum(each * np.abs(c / (1 + c * H)) ** 2))
+        return size / most, peak(c * H) if measure == "noise" else 0
 
     def cost(x):
         C = controller(x)
-        loop = G * (C.Kp + C.Ki / (1j * w) + 1j * w * C.Kd / (1 + 1j * w * C.Tf))
-        top = abs(G[-1]) * (C.Kp + C.Ki / w[-1] + C.Kd * w[-1] / abs(1 + 1j * w[-1] * C.Tf))
-        over = max(np.max(np.maximum(1, np.abs(loop)) / np.abs(1 + loop)) / Ms, top / (1 - 1 / Ms))
+        loop = G * response(C, 1j * w)
+        ends = np.array([w[-1], max(w[-1], 1.4 / C.Tf if C.Tf else 0)])  # the gain can still rise above the last frequency
+        top = abs(G[-1]) * np.max(np.abs(response(PID(C.Kp, 0, C.Kd, C.Tf, C.kind, filter=C.filter), 1j * ends)) * (w[-1] / ends))
+        loud, program_peak = noise(C)
+        over = max(max(peak(loop), program_peak) / Ms, top / (1 - 1 / Ms))
         error = load_error(C, P)
         if not np.isfinite(error):  # unstable: go to where it is less so
             return 1e3 + np.log1p(max(0, np.max(ct.feedback(C.tf * P, 1).poles().real)))
-        return np.log(error) + 300 * max(0, over - 1) + 300 * max(0, C.Mn / Mn - 1)
+        return np.log(error) + 300 * max(0, over - 1) + 300 * max(0, loud - 1)
 
     starts = []
     for _ in range(80):
@@ -107,43 +147,69 @@ def separate_search(P, kind, Ms, Mn, ours, rng) -> PID:
     return controller(best[1])
 
 
-def random_problem(seed):
+def random_problem(seed, measure):
     rng = np.random.default_rng(seed)
     family = FAMILIES[seed % len(FAMILIES)]
     P = random_plant(rng, family)
-    kind = str(rng.choice(["pi", "pidf", "pidf", "pidf"]))
+    kind = str(rng.choice(["pi", "pidf", "pidf", "pidf"])) if measure == "Mn" else "pidf"
     Ms = float(rng.choice([1.2, 1.4, 1.7, 2.0]))
     sizes = np.abs(np.concatenate([P.poles(), P.zeros()]))
     middle = np.exp(np.mean(np.log(sizes[sizes > 1e-9 * sizes.max()])))
-    Mn = float(10 ** rng.uniform(-1.3, 1.7) / abs(P(1j * middle)))
-    return rng, family, P, kind, Ms, Mn
+    most = float(10 ** rng.uniform(-1.3, 1.7) / abs(P(1j * middle)))
+    program = None
+    if measure == "noise":
+        T = float(10 ** rng.uniform(-2.5, 0) / middle)
+        program, P = Program(P, T), P * hold_delay(T)
+    elif measure == "H2":
+        most *= middle**0.5
+    return rng, family, P, kind, Ms, most, program
 
 
-def compare(seed) -> dict:
+def judge(C, P, Ms, measure, most, program) -> tuple[bool, float, float]:
+    """Whether a design is stable, and its highest peak and noise over the limits."""
+    checks = [check_loop(C, P, 1.0)]
+    noise = C.Mn
+    if measure == "noise":
+        checks.append(check_loop(C, program.plant(1 / program.T), 1 / program.T))
+        noise = noise_ratio(C, program, 1 / program.T)
+    elif measure == "H2":
+        noise = h2_norm(C, P, 1.0)
+    return all(c.stable for c in checks), max(max(c.Ms, c.Mt) for c in checks) / Ms, noise / most
+
+
+def compare(job) -> dict:
     warnings.simplefilter("ignore")
-    rng, family, P, kind, Ms, Mn = random_problem(seed)
-    row = {"seed": seed, "family": family, "kind": kind, "Ms": Ms, "Mn": Mn}
-    C = least_error(P, kind, Ms, Mn=Mn)
+    seed, measure, filter = job
+    rng, family, P, kind, Ms, most, program = random_problem(seed, measure)
+    row = {"seed": seed, "family": family, "kind": kind, "Ms": Ms, measure: most, "T": program and program.T}
+    limit = {"Mn": most} if measure == "Mn" else {"random": RandomNoise(most, program), "filter": filter}
+    C = least_error(P, kind, Ms, **limit)
     row["returned"], row["ours"] = (C.kind, load_error(C, P)) if C else (None, np.inf)
     if C:
-        check = check_loop(C, P, 1.0)
-        row.update(stable=check.stable, peak=max(check.Ms, check.Mt) / Ms, noise=C.Mn / Mn)
-    other = separate_search(P, kind, Ms, Mn, C, rng)
-    check = check_loop(other, P, 1.0)
-    allowed = check.stable and max(check.Ms, check.Mt) < TOLERANCE * Ms and other.Mn < TOLERANCE * Mn
+        row["stable"], row["peak"], row["noise"] = judge(C, P, Ms, measure, most, program)
+    other = separate_search(P, kind, Ms, measure, most, filter, program, C, rng)
+    stable, peak, noise = judge(other, P, Ms, measure, most, program)
+    allowed = stable and peak < TOLERANCE and noise < TOLERANCE
     row["separate"] = load_error(other, P) if allowed else np.inf
+    row.update(separate_stable=stable, separate_peak=peak, separate_noise=noise)
     return row
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--limit", choices=MEASURES, default="Mn", help="the measure of noise that is limited")
+    parser.add_argument("--filter", choices=("derivative", "measurement"), default="derivative")
     parser.add_argument("--count", type=int, default=240)
     parser.add_argument("--first", type=int, default=7000)
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--save")
     args = parser.parse_args()
+    if args.limit == "H2":
+        args.filter = "measurement"
+    elif args.limit == "Mn" and args.filter == "measurement":
+        parser.error("Mn can't limit a PIDF with the filter on the measurement")
     with Pool(args.jobs) as pool:
-        rows = pool.map(compare, range(args.first, args.first + args.count), chunksize=1)
+        rows = pool.map(compare, [(seed, args.limit, args.filter) for seed in range(args.first, args.first + args.count)], chunksize=1)
     if args.save:
         with open(args.save, "w") as file:
             json.dump(rows, file, indent=1)
@@ -152,7 +218,7 @@ def main():
     print(f"{len(rows)} plants, a design for {len(ours)}")
     print(f"not stable: {sum(not r['stable'] for r in ours)}")
     print(f"highest peak over its limit: {max(r['peak'] for r in ours):.4f}")
-    print(f"highest Mn over its limit: {max(r['noise'] for r in ours):.4f}")
+    print(f"highest {args.limit} over its limit: {max(r['noise'] for r in ours):.4f}")
     print(f"only the separate search found a design: {sum(not r['returned'] and r['separate'] < np.inf for r in rows)}")
     print(f"only ours found one: {sum(r['separate'] == np.inf for r in ours)}")
     print(f"ours better by more than 1%: {sum(r['separate'] > 1.01 * r['ours'] for r in ours)}")
