@@ -163,7 +163,10 @@ def test_peaks_are_those_of_the_program(C, P, T):
 # --- random noise ---------------------------------------------------------
 
 def from_noise_to_output(C, P, T):
-    return ct.feedback(ct.ss(ct.sample_system(C.tf, T, "tustin")), ct.sample_system(ct.ss(P), T, "zoh"))
+    controller = ct.sample_system(C.tf, T, "tustin")
+    if not len(P.poles()):
+        return ct.ss(ct.feedback(controller, ct.tf(P.num, P.den, T)))
+    return ct.feedback(ct.ss(controller), ct.sample_system(ct.ss(P), T, "zoh"))
 
 
 @pytest.mark.parametrize("C, P, T", LOOPS + SLOW[:2])

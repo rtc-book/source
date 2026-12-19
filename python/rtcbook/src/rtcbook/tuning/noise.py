@@ -80,10 +80,12 @@ class Program:
         """The plant in ``w``, as a transfer function that is accurate around
         ``wc``, or else around the plant's own poles."""
         A, B, C, D = self._model
+        if not len(A):
+            return ct.tf([D[0, 0]], [1.0])
         model = ct.ss(A / self.T, B, C / self.T, D)
         if wc is not None:
             return as_tf(model, wc)
-        own = np.abs(np.linalg.eigvals(A)) / self.T if len(A) else np.empty(0)
+        own = np.abs(np.linalg.eigvals(A)) / self.T
         own = own[own > 1e-9 * np.max(own, initial=0.0)]
         scales = [float(np.exp(np.mean(np.log(own)))), float(np.max(own)), float(np.min(own))] if len(own) else []
         for wc in scales:
