@@ -398,6 +398,8 @@ def test_designs_with_a_noise_limit(name, Ms, factors):
     # Two integrators and five lags. The limit is so high that Td/Tf may be in the thousands.
     (1 / (S**2 * (S / 9.706 + 1) * (S / 2.29096 + 1) * (S / 0.398102 + 1) * (S / 0.370698 + 1) * (S / 0.146266 + 1)),
      1.2, 1299, 1.18e7),
+    # A flexible shaft with a delay under a generous limit. With Td/Tf of 4 or more, every start leads to a worse design.
+    (delay(0.112575) / (S * (S / 2.267301 + 1) * (S**2 / 43.96017 + 0.0165754 * S + 1)), 1.4, 1178, 3.302),
 ])
 def test_designs_that_are_hard_to_find(P, Ms, Mn, error):
     """The load errors are from a separate search from random starts."""

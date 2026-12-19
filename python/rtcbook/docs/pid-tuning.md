@@ -262,7 +262,13 @@ For random noise, divide the rms that you accept in the output by the rms of the
 
 Less noise means more load error. These are the best designs for the motor, with the half-sample delay of a 5 ms period and peaks of at most 1.4:
 
-@@COST@@
+| Mn (V/rad) | Output jump for one encoder count | Load error (rad·s/V) | Crossover (rad/s) | Filter pole over crossover |
+|---|---|---|---|---|
+| 2 | 6 mV | 1.61 | 16 | 2.7 |
+| 5 | 15 mV | 0.488 | 25 | 2.9 |
+| 16.3 | 50 mV | 0.114 | 41 | 3.6 |
+| 32 | 98 mV | 0.054 | 53 | 4.2 |
+| 56 | 172 mV | 0.031 | 64 | 5.0 |
 
 There are two reasons:
 
@@ -276,7 +282,7 @@ Under a strict limit the derivative part isn't worth its noise any more. Then th
 ### What it doesn't cover
 
 - **Slow errors.** Below the crossover the loop follows the measurement with its errors, whatever the controller is. Only a better sensor helps.
-- **Where the noise stops.** Mn counts all high frequencies alike. If the noise ends not far above the crossover, a controller made for that noise can do better. We compared them on 21 plants with noise up to 12 times the crossover. The controller made for it had 8% less load error (median), and 20% less at best.
+- **Where the noise stops.** Mn counts all high frequencies alike. If the noise ends not far above the crossover, a controller designed for that noise can do better. On 21 plants with noise up to 12 times the crossover, a PIDF designed for exactly that noise had 8% less load error (median), and 20% less at best.
 - **Roll-off.** \|C·S\| levels off at Mn instead of falling, because the filter acts on the derivative only. A second-order filter on the whole measurement would make it fall. This package doesn't have one.
 
 ### Other measures in the literature
@@ -292,18 +298,25 @@ Under a strict limit the derivative part isn't worth its noise any more. Then th
 
 `pidtune(L, "PIDF", Ms=1.4, Mn=16.3)` looks for the least load error with the peaks of \|S\| and \|T\| at most `Ms` and Kp + Kd/Tf at most `Mn`. Garpinger [5, eq. 3.12] states this problem with the H2 norm and a second-order filter. Šekara and Mataušek [12] solve it with Mn, for a controller whose filter acts on all three parts. This code solves it with the search of Part 2, changed in two ways:
 
-- **The filter time Tf is a third time to search over**, next to Ti and Td. It isn't tied to the crossover, so `filter_ratio` doesn't apply. The scan for a start covers nine ratios Td/Tf for each ratio Td/Ti.
+- **The filter time Tf is a third time to search over**, next to Ti and Td. It isn't tied to the crossover, so `filter_ratio` doesn't apply. The scan for a start covers nine ratios Td/Tf for each of ten ratios Td/Ti. The search starts from the best six that differ in Td/Tf, and from the best PI.
 - **The gain is capped.** For given times the controller is K·(1 + 1/(s·Ti) + s·Td/(Tf·s + 1)), so Mn is K·(1 + Td/Tf), and K may be at most Mn/(1 + Td/Tf).
 
 ### What the search for the filter is worth
 
 Part 2 puts the filter at 3 times the crossover. We took those designs for the 16 test plants, and asked for the least load error at the same Mn and the same `Ms`:
 
-@@SAME@@
+| Limit on the peaks | Plants | Load error over that of the filter at 3 times the crossover: median | Best | Worst |
+|---|---|---|---|---|
+| 1.4 | 14 | 0.965 | 0.62 | 0.99 |
+| 1.8 | 16 | 0.971 | 0.75 | 1.00 |
+
+The motor gains the most: 38% less load error for the same noise. The two plants missing at 1.4 have no PIDF design there.
+
+Section 8.5's design, with its crossover at 50 rad/s, has Mn = 20.5. With `Mn=20.5` and no crossover, the motor's load error is a third of that design's.
 
 ### A plant that doesn't limit the gain
 
-With `Mn` there is a best design even for the motor without any delay, because Mn bounds Kp and Kd/Tf, and the peaks bound Ki. But the real loop does have a delay. @@NODELAY@@ So the report has a note, and the advice of Part 2 stays: put the delay in the model. A plant with as many zeros as poles is refused, because there Ki has no bound.
+With `Mn` there is a best design even for the motor without any delay, because Mn bounds Kp and Kd/Tf, and the peaks bound Ki. But the real loop does have a delay. A design for the motor without the delay, with Mn = 16.3 and peaks of 1.4, has a peak of 1.65 on the motor with it. So the report has a note, and the advice of Part 2 stays: put the delay in the model. A plant with as many zeros as poles is refused, because there Ki has no bound.
 
 ### A limit that is too low
 
@@ -313,7 +326,14 @@ An unstable plant needs a controller of some strength. If `Mn` is below that, th
 
 Table 3 of [12] lists designs for Ms = 2. Their filter acts on all three parts, and only Ms is limited, not Mt. We asked for a PIDF with the same Ms and Mn:
 
-@@PUBLISHED@@
+| Plant | Mn | Published load error | Ours |
+|---|---|---|---|
+| Gp3, 1.507(3.42s + 1)(1 − 0.816s)/((577s + 1)(18.1s + 1)(0.273s + 1)(104.6s² + 15s + 1)) | 67.91 | 4.83 | 4.80 |
+| Gp6, e⁻⁵ˢ/(s(s + 1)(0.5s + 1)(0.25s + 1)(0.125s + 1)) | 0.4742 | 207.2 | 206.3 |
+
+Our formulas give the published load errors and Ms for the published gains.
+
+The tests also compare the search with a separate one from random starts. @@RANDOM@@
 
 # Limits
 

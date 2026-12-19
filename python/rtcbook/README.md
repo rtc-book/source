@@ -74,6 +74,7 @@ PIDF: Kp = 1.42772, Ki = 3.85786, Kd = 0.127377, Tf = 0.00666667
 Asked for a PIDF, got a PIDF: the controller must add 59.4° at 50 rad/s.
 Crossover 50 rad/s, phase margin 60.0°, Ms 1.25, Mt 1.19, stable
 The loop goes unstable if its gain falls by a factor of 22.2.
+Fast noise: a sudden measurement error of 1 moves the output by 20.5 (Mn)
 Note: Åström (2002) gives about 50° as the most lead to expect from derivative action, and this needs 59.4°; watch the measurement noise
 Method: two equal zeros (Ti = 4 Td), filter pole at 3 wc
 Sources: Åström & Hägglund (1984), eqs. 9-12; Ziegler & Nichols (1942)
@@ -103,6 +104,7 @@ PIDF: Kp = 0.793987, Ki = 8.94996, Kd = 0.109457, Tf = 0.00819727
 Asked for a PIDF with peaks of S and T of at most 1.4, got a PIDF.
 Load error (IAE) 0.2158, crossover 40.66 rad/s, phase margin 55.5°, Ms 1.40, Mt 1.40, stable
 The loop goes unstable if its gain rises by a factor of 8.92 or falls by a factor of 4.12.
+Fast noise: a sudden measurement error of 1 moves the output by 14.1 (Mn)
 Method: least IAE with the Nyquist curve outside the Ms and Mt circles, filter pole at 3 wc
 Sources: Garpinger & Hägglund (2008); Garpinger (2009), chapter 4
 ```
@@ -126,7 +128,12 @@ print(C.report())
 This prints:
 
 ```text
-@@REPORT@@
+Asked for a PIDF with peaks of S and T of at most 1.4 and an Mn of at most 16.2975, got a PIDF.
+Load error (IAE) 0.1141, crossover 40.91 rad/s, phase margin 50.6°, Ms 1.40, Mt 1.40, stable
+The loop goes unstable if its gain rises by a factor of 9.02 or falls by a factor of 5.94.
+Fast noise: a sudden measurement error of 1 moves the output by 16.3 (Mn)
+Method: least IAE with the Nyquist curve outside the Ms and Mt circles and Kp + Kd/Tf at most 16.2975, filter found by the search
+Sources: Garpinger & Hägglund (2008); Garpinger (2009), chapter 4; Šekara & Mataušek (2012), eq. 4; Garpinger (2015), eq. 3.12
 ```
 
 - The search finds the filter, so leave out `filter_ratio`.
