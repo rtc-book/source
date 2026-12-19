@@ -35,6 +35,9 @@ def test_transfer_function_and_text_of_the_second_form():
     assert C.tf(s) == pytest.approx((2 + 3 / s + 0.5 * s) / (0.005 * s**2 + 0.1 * s + 1), rel=1e-12)
     assert str(C) == "PIDF, filter on the measurement: Kp = 2, Ki = 3, Kd = 0.5, Tf = 0.1"
     assert str(PID(2.0, 3.0, 0.5, 0.1, "pidf")) == "PIDF: Kp = 2, Ki = 3, Kd = 0.5, Tf = 0.1"
+    assert repr(C) == "PID(Kp=2.0, Ki=3.0, Kd=0.5, Tf=0.1, kind='pidf', filter='measurement')"
+    assert repr(PID(2.0, 3.0, 0.5, 0.1, "PIDF")) == "PID(Kp=2.0, Ki=3.0, Kd=0.5, Tf=0.1, kind='pidf')"
+    assert eval(repr(C)) == C != PID(2.0, 3.0, 0.5, 0.1, "pidf")
 
 
 def test_analysis_of_a_loop_with_the_second_form():

@@ -9,8 +9,11 @@ best, among those that keep the loop robust:
 - **Robust:** the peaks of ``|S| = |1/(1 + C P)|`` and ``|T| = |C P/(1 + C P)|``
   are both at most ``Ms``. Seen in the Nyquist plot, the curve of ``C P`` stays
   outside two circles near -1 (:func:`allowed_gains`).
-- **Quiet,** if asked: the controller's gain at high frequency, ``Mn``, is
-  limited too. It is what multiplies fast measurement noise.
+- **Quiet,** if asked: the measurement noise in the controller's output is
+  limited too, by one of three measures. ``Mn`` is the controller's gain at high
+  frequency, which multiplies fast noise. The other two are for random noise:
+  its rms in the output of a program, and the H2 norm
+  (:mod:`rtcbook.tuning.noise`).
 
 Åström, Panagopoulos & Hägglund (1998) design PI controllers under such
 circles, for the most integral gain. The method here is that of Garpinger & Hägglund (2008),
@@ -20,10 +23,15 @@ allow. The problem isn't convex, so no search of this kind can promise the
 best design of all. This one starts from a wide scan, and the package's tests
 compare it with published optima (Garpinger (2015), TFRT-7645).
 
-With a limit on ``Mn``, the filter is a third time to search over, and the gain
-is also kept below ``Mn/(1 + Td/Tf)``. Šekara & Mataušek (2012) use this limit.
-Garpinger (2015, eq. 3.12) states the same problem with another measure of the
-noise, for a controller with a second-order filter.
+With a limit on the noise, the filter is a third time to search over, and the
+gain is also kept below what the limit allows. Šekara & Mataušek (2012) use
+``Mn``. Garpinger (2015, eq. 3.12) states the problem with the H2 norm, for a
+controller with a second-order filter on the measurement. Soltesz, Grimholt &
+Skogestad (2017) limit the rms, also with that filter.
+
+With a limit on the noise of a program, the program's own peaks are kept within
+``Ms`` too. The filter may then be fast for the sample period, and such a program
+can be unstable although the continuous loop is robust.
 
 It differs from the published search in four ways:
 
@@ -35,23 +43,25 @@ It differs from the published search in four ways:
   looks like a first-order lag with a delay.
 - A PIDF's filter acts on the derivative only, and its pole is tied to the
   crossover that results, as in the designs for a given crossover, unless
-  ``Mn`` is limited. The filter is part of the loop that is optimized.
+  the noise is limited. The filter is part of the loop that is optimized.
 - The IAE comes from the closed loop's poles and residues, not from a
   simulation.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import control as ct
 import numpy as np
-from scipy.optimize import minimize, minimize_scalar
+from scipy.optimize import brentq, minimize, minimize_scalar
 
 from .controllers import PID, polynomials
 from .margins import _coefficients, _frequencies, _scale
+from .noise import Program, weights
 
-__all__ = ["allowed_gains", "least_error", "least_noise", "least_peak", "limits_gain", "load_error"]
+__all__ = ["RandomNoise", "allowed_gains", "least_error", "least_noise", "least_peak", "limits_gain", "load_error"]
 
 _NO_BETTER = 1e-3  # a simpler type is returned unless the error falls by more than this fraction
 _RATIOS = (0.03, 0.1, 0.25, 0.7, 2.0, 6.0, 30.0, 300.0)  # Td/Ti in the scan; the high ones are for resonant plants
@@ -220,7 +230,7 @@ def allowed_gains(G: np.ndarray, Ms: float) -> list[tuple[float, float]]:
 
 
 def limits_gain(P: ct.TransferFunction, kind: str, Ms: float, filter_ratio: float = 3.0,
-                Mn: float | None = None) -> bool:
+                Mn: float | None = None, random: RandomNoise | None = None) -> bool:
     """Whether the plant limits the gain of a controller of this ``kind``.
 
     If it doesn't, a higher gain is always better and there is no least
@@ -237,8 +247,13 @@ def limits_gain(P: ct.TransferFunction, kind: str, Ms: float, filter_ratio: floa
 
     A limit on ``Mn`` bounds the proportional and derivative parts for any
     plant. Then only the integral gain is left, which the peaks bound if the
-    plant has more poles than zeros.
+    plant has more poles than zeros. A limit on the H2 norm is enough for any
+    plant: below the crossover ``C S`` is about ``1/P``, so the norm bounds the
+    crossover. A limit on the noise of a program isn't, because that has no
+    frequencies above half the sample rate.
     """
+    if random is not None and random.program is None:
+        return True
     num, den = _coefficients(P)
     zeros = np.roots(num)
     if np.any(zeros.real >= -1e-6 * np.abs(zeros)):
@@ -256,6 +271,38 @@ def limits_gain(P: ct.TransferFunction, kind: str, Ms: float, filter_ratio: floa
 # --- the search -----------------------------------------------------------
 
 @dataclass(frozen=True)
+class RandomNoise:
+    """A limit on the random noise in the controller's output.
+
+    ``most`` is the highest :func:`~rtcbook.tuning.noise.noise_ratio` for the
+    ``program``, or the highest :func:`~rtcbook.tuning.noise.h2_norm` if there
+    is none. With a ``program``, its peaks of S and T are limited as well.
+    """
+
+    most: float
+    program: Program | None = None
+
+    def scaled(self, unit: float, gain: float) -> _ScaledNoise:
+        if self.program is None:
+            return _ScaledNoise(self.most * gain / np.sqrt(unit), None, None, None)
+        num, den = (_scale(c, unit) for c in _coefficients(self.program.plant(1 / self.program.T)))
+        return _ScaledNoise(self.most * gain, self.program.T * unit, lambda w: self.program.response(w * unit) / gain,
+                            (num / den[0] / gain, den / den[0]))
+
+
+@dataclass(frozen=True)
+class _ScaledNoise:
+    """A limit in the search's units. Without a sample period ``T`` it is on
+    the H2 norm. ``response`` and ``plant`` are the plant as the program sees it,
+    as a frequency response and as polynomials."""
+
+    most: float
+    T: float | None
+    response: Callable[[np.ndarray], np.ndarray] | None
+    plant: tuple[np.ndarray, np.ndarray] | None
+
+
+@dataclass(frozen=True)
 class _Found:
     """A design in the search's units: its load error, and its gains."""
 
@@ -266,7 +313,7 @@ class _Found:
 
 
 def least_error(P: ct.TransferFunction, kind: str, Ms: float, filter_ratio: float = 3.0,
-                Mn: float | None = None) -> PID | None:
+                Mn: float | None = None, *, random: RandomNoise | None = None, filter: str = "derivative") -> PID | None:
     """The controller of this ``kind`` ("pi", "pid" or "pidf") with the least
     :func:`load_error` for ``P``, with the peaks of S and T at most ``Ms``.
 
@@ -274,45 +321,61 @@ def least_error(P: ct.TransferFunction, kind: str, Ms: float, filter_ratio: floa
     ``Mn`` is given, it is the most that the controller's gain at high frequency
     may be (:attr:`PID.Mn`), the search finds the filter, and ``filter_ratio``
     isn't used. A "pid" has no such limit, so it is never returned then.
+    ``random`` is a limit on random noise instead, and works alike. Only with
+    it can a PIDF have its ``filter`` on the ``"measurement"``.
 
     A simpler type is returned if the one asked for isn't better by more than
     0.1%. The result is ``None`` if no design meets the limits. ``P`` must
     limit the gain (:func:`limits_gain`).
     """
+    if filter == "measurement" and random is None:
+        raise ValueError("a filter on the measurement needs a limit on the random noise")
     num, den, unit, gain = _scaled(P)
-    limit = np.inf if Mn is None else Mn * gain
+    limits = {"Mn": np.inf if Mn is None else Mn * gain, "random": random and random.scaled(unit, gain), "filter": filter}
     found, extra, starts = None, np.empty(0), {}
     for _ in range(_ROUNDS):
-        found = _simplest(num, den, kind, Ms, filter_ratio, limit, extra, starts)
+        found = _simplest(num, den, kind, Ms, filter_ratio, limits, extra, starts)
         if found is None:
             return None
         # The search's frequencies can miss a narrow peak. Then repeat it with more of them there.
-        missed = _above(num, den, found, 1.002 * Ms)
+        missed = _above(num, den, found, filter, 1.002 * Ms)
+        if random and random.program:
+            program = _above(*limits["random"].plant, found, filter, 1.002 * Ms)
+            missed = np.concatenate([missed, program[program > 0.1 / limits["random"].T]])
         if not len(missed):
             break
         extra = np.concatenate([extra, missed])
     Kp, Ki, Kd = (K / gain for K in found.gains)
-    return PID(Kp, Ki * unit, Kd / unit, found.Tf / unit, found.kind)
+    return PID(Kp, Ki * unit, Kd / unit, found.Tf / unit, found.kind, filter=filter if found.kind == "pidf" else None)
 
 
-def least_peak(P: ct.TransferFunction, kind: str, filter_ratio: float | None = 3.0) -> float:
+def least_peak(P: ct.TransferFunction, kind: str, filter_ratio: float | None = 3.0, *, random: RandomNoise | None = None,
+               filter: str = "derivative") -> float:
     """The lowest limit on the peaks of S and T that a controller of this
     ``kind`` was found to meet, or infinity if none was found that gives a
     stable loop. It tells how robust a loop with ``P`` can be. With a
-    ``filter_ratio`` of ``None``, a PIDF may have any filter."""
-    num, den, *_ = _scaled(P)
-    if kind == "pidf" and filter_ratio is None:
-        search = _Search(num, den, _TOP_PEAK, Mn=1.0)  # see least_noise
+    ``filter_ratio`` of ``None``, a PIDF may have any filter. The program in
+    ``random`` must be as robust, but may be as noisy as it likes."""
+    num, den, unit, gain = _scaled(P)
+    if random is not None:
+        search = _Search(num, den, _TOP_PEAK, random=random.scaled(unit, gain), filter=filter)
+    elif kind == "pidf" and filter_ratio is None:
+        search = _Search(num, den, _TOP_PEAK, Mn=1.0, filter=filter)  # see least_noise
     else:
         search = _Search(num, den, _TOP_PEAK, filter_ratio if kind == "pidf" else None)
     return search.most_robust(kind)[0] * _TOP_PEAK
 
 
-def least_noise(P: ct.TransferFunction, kind: str, Ms: float) -> float:
+def least_noise(P: ct.TransferFunction, kind: str, Ms: float, *, random: RandomNoise | None = None,
+                filter: str = "derivative") -> float:
     """The lowest ``Mn`` of a "pi" or "pidf" that was found to keep the peaks of
-    S and T at ``Ms`` or less, or infinity if none was. It is zero, unless the
-    loop needs a controller of some strength to be stable."""
-    num, den, _, gain = _scaled(P)
+    S and T at ``Ms`` or less, or infinity if none was. With ``random``, it is
+    the lowest value of that measure instead. It is zero, unless the loop needs
+    a controller of some strength to be stable."""
+    num, den, unit, gain = _scaled(P)
+    if random is not None:
+        limit = random.scaled(unit, gain)
+        return _Search(num, den, Ms, random=limit, filter=filter).quietest(kind)[0] * random.most / limit.most
     # The limit of the search only marks the frequencies that matter, and that the filter is free.
     return _Search(num, den, Ms, Mn=1.0).quietest(kind)[0] / gain
 
@@ -328,16 +391,17 @@ def _scaled(P) -> tuple[np.ndarray, np.ndarray, float, float]:
     return num / gain, den, unit, gain
 
 
-def _simplest(num, den, kind, Ms, filter_ratio, Mn, extra, starts) -> _Found | None:
+def _simplest(num, den, kind, Ms, filter_ratio, limits, extra, starts) -> _Found | None:
     """The best design, or a simpler one that is as good. ``starts`` keeps the
     points to search from for the next round."""
-    search = _Search(num, den, Ms, extra=extra, Mn=Mn)
+    search = _Search(num, den, Ms, extra=extra, **limits)
     best = search.integrator()
-    pi = search.times("pi", starts)
+    # The H2 norm of a loop with a PI is infinite.
+    pi = None if search.random and search.random.T is None else search.times("pi", starts)
     if pi and not (best and best.error <= (1 + _NO_BETTER) * pi.error):
         best = pi
     if kind != "pi":
-        if kind == "pidf" and Mn == np.inf:
+        if kind == "pidf" and not search.free:
             search = _Search(num, den, Ms, filter_ratio, extra)
         pid = search.times(kind, starts, pi)
         if pid and not (best and best.error <= (1 + _NO_BETTER) * pid.error):
@@ -352,11 +416,10 @@ def _sizes(roots: np.ndarray) -> np.ndarray:
     return size if len(size) else np.ones(1)
 
 
-def _above(num, den, found: _Found, limit: float) -> np.ndarray:
+def _above(num, den, found: _Found, filter: str, limit: float) -> np.ndarray:
     """Frequencies where the peaks of S or T are above ``limit``."""
-    Kp, Ki, Kd = found.gains
-    top = np.polymul(num, np.trim_zeros([Kd + Kp * found.Tf, Kp + Ki * found.Tf, Ki], "f"))
-    bottom = np.polymul(den, np.trim_zeros([found.Tf, 1.0, 0.0], "f"))
+    controller = polynomials(*found.gains, found.Tf, filter)
+    top, bottom = (np.polymul(a, np.trim_zeros(b, "f")) for a, b in zip((num, den), controller))
     w = _frequencies(top, bottom, np.roots(np.polyadd(top, bottom)))
     loop = np.polyval(top, 1j * w) / np.polyval(bottom, 1j * w)
     return w[np.maximum(1.0, np.abs(loop)) > limit * np.abs(1 + loop)]
@@ -366,8 +429,9 @@ class _Search:
     """The search for one plant and one limit.
 
     A controller is a gain ``K`` times a shape ``(p, i, d, Tf)``, which stands
-    for ``p + i/s + d s/(Tf s + 1)``. The search finds the shape, and then the
-    best ``K`` in the ranges allowed for it.
+    for ``p + i/s + d s/(Tf s + 1)``, or for the same parts with a filter on the
+    measurement. The search finds the shape, and then the best ``K`` in the
+    ranges allowed for it.
 
     With a ``filter_ratio``, the shape has no ``Tf``. The crossover ``wc`` sets
     both the filter, ``Tf = 1/(filter_ratio wc)``, and the gain, ``|K ... P| = 1``
@@ -375,8 +439,10 @@ class _Search:
     either ``K`` or ``wc``.
     """
 
-    def __init__(self, num, den, Ms, filter_ratio=None, extra=(), Mn=np.inf):
+    def __init__(self, num, den, Ms, filter_ratio=None, extra=(), Mn=np.inf, random=None, filter="derivative"):
         self.num, self.den, self.Ms, self.ratio, self.Mn = num, den, Ms, filter_ratio, Mn
+        self.random, self.filter = random, filter
+        self.free = Mn < np.inf or random is not None  # whether the filter is a time to search over
         zeros, poles = np.roots(num), np.roots(den)
         corners = _sizes(np.concatenate([zeros, poles]))
         # Resonances and notches, as (frequency, width). A light resonance can
@@ -393,17 +459,40 @@ class _Search:
                 self.fastest = max(self.fastest, abs(Mn * num[0] / den[0]) ** (1 / (len(den) - len(num))))
             if poles_at_zero:
                 self.slowest = min(self.slowest, abs(Mn * num[-1] / den[-1 - poles_at_zero]) ** (1 / poles_at_zero))
+        if random:
+            # The same for random noise. Below the crossover C S is about 1/P, so for P = b/s^n the H2 norm is
+            # at least that of s^n/b up to the crossover. The delay of a program already bounds it from above.
+            norm = random.most / (np.sqrt(random.T) if random.T else 1.0)
+
+            def crossover(b, n):
+                return (norm * abs(b) * np.sqrt((2 * n + 1) * np.pi)) ** (1 / (n + 0.5))
+
+            poles_at_zero = len(den) - len(np.trim_zeros(den, "b"))
+            self.slowest = min(self.slowest, crossover(num[-1] / den[-1 - poles_at_zero], poles_at_zero))
+            if not random.T:
+                self.fastest = max(self.fastest, crossover(num[0] / den[0], len(den) - len(num)))
         self.light = light
+        sharp = light + notches
+        if random and random.T:  # The program's are at other frequencies.
+            for c in random.plant:
+                sharp += [(x.imag, max(abs(x.real), 1e-4 * abs(x))) for x in np.roots(c) if x.imag > 0 and abs(x.real) < 0.2 * abs(x)]
         # Above this Td/Ti the controller's zeros have 200 times less damping than the plant, and the
         # proportional part is negligible.
         self.most_ratio = 1e4 * max([1.0, *(center / width for center, width in light + notches)]) ** 2
         w = [_spread(1e-4 * self.slowest, 1e-2 * self.slowest, 50), _spread(1e-2 * self.slowest, 1e3 * self.fastest, 200)]
-        self.w = np.unique(np.concatenate([*w, extra, *(_near(*root, 60) for root in light + notches)]))
+        self.w = np.unique(np.concatenate([*w, extra, *(_near(*root, 60) for root in sharp)]))
         self.s = 1j * self.w
         self.P = np.polyval(num, self.s) / np.polyval(den, self.s)
         # Next to a light resonance the allowed crossovers can be a very narrow range.
         x = [_spread(1e-3 * self.slowest, 30 * self.fastest, 10), *(_near(center, 0.2 * width, 30) for center, width in light)]
         self.crossovers = np.unique(np.concatenate(x))
+        if random:
+            top = max(self.w[-1], 2e5 / random.T) if random.T else 1e3 * self.w[-1]
+            v = np.concatenate([self.w, _spread(self.w[-1], top, 30)[1:]])
+            self.noise_s, self.noise_weights = 1j * v, weights(v, random.T)
+            self.noise_P = random.response(v) if random.T else np.polyval(num, self.noise_s) / np.polyval(den, self.noise_s)
+            # Far below the sample rate the program's loop is the same as the continuous one.
+            self.fast = v > (0.1 / random.T if random.T else np.inf)
 
     # The allowed ranges
 
@@ -416,8 +505,11 @@ class _Search:
             cap = (1 - 1 / self.Ms) / self._gain_at_top(shape, shape[3])
             if self.Mn < np.inf and shape[0] + shape[2] > 0:
                 cap = min(cap, self.Mn / _gain_at_infinity(shape))
-            return [(low, min(high, cap)) for low, high in allowed_gains(self.P * _response(shape, self.s, shape[3]), self.Ms)
-                    if low < cap]
+            if not self.random:
+                return [(low, min(high, cap)) for low, high in allowed_gains(self.P * self._response(shape, self.s, shape[3]), self.Ms)
+                        if low < cap]
+            c = self._response(shape, self.noise_s, shape[3])
+            return self._quiet([(low, min(high, cap)) for low, high in self._allowed(c) if low < cap], c, shape)
         x = self.crossovers
         worth = 1 / (self._gain(x, shape) * shape[1]) < bound
         if not np.any(worth):
@@ -438,6 +530,87 @@ class _Search:
                     low -= 1
                 found.append((min(x[low], top) if peak[i] <= 1 else top, top))
         return found
+
+    def _allowed(self, c) -> list[tuple[float, float]]:
+        """The ranges of the gain that keep the peaks within ``Ms``, of the
+        continuous loop and of the program's if there is one. ``c`` is the
+        shape's response at the frequencies of the noise."""
+        return allowed_gains(np.concatenate([self.P * c[:len(self.P)], (self.noise_P * c)[self.fast]]), self.Ms)
+
+    def _quiet(self, ranges, c, shape) -> list[tuple[float, float]]:
+        """The parts of the ranges where the random noise is within its limit,
+        and the program is stable."""
+        noise, most, found = self._noise(c), np.log(self.random.most), []
+        for low, high in ranges:
+            x, lowest = np.log(high), np.log(max(low, 1e-9 * high))
+            if noise(x)[0] > most:
+                x = self._quiet_gain(noise, most, lowest, x, shape)
+                if x is None:
+                    continue
+            # Close to where the loop goes unstable, less gain can mean more noise.
+            if low > 0 and x - lowest > 1e-3 and noise(lowest)[0] > most:
+                low = np.exp(brentq(lambda y: noise(y)[0] - most - 1e-6, lowest, x, xtol=1e-4))
+            if low == 0 or self._runs(np.exp(x), shape):
+                found.append((float(low), float(np.exp(x))))
+        return found
+
+    def _runs(self, K, shape) -> bool:
+        """Whether the program is stable with the gain ``K``. With a range that
+        starts at zero it is if the continuous loop is."""
+        if not self.random.T:
+            return True
+        top, bottom = polynomials(*(K * g for g in shape[:3]), shape[3], self.filter)
+        num, den = self.random.plant
+        closed = np.trim_zeros(np.polyadd(np.polymul(num, top), np.polymul(den, bottom)), "f")
+        return bool(np.all(np.roots(closed).real < 0))
+
+    def _quiet_gain(self, noise, most, low, high, shape) -> float | None:
+        """The logarithm of the highest gain between two others where the noise
+        is within its limit. It isn't at the upper one."""
+        # Newton's method from the top. The slope is 1 for a low gain, and seldom far from it.
+        x, (over, slope) = high, noise(high)
+        for _ in range(12):
+            if slope < 0.2:
+                break
+            x -= (over - most) / slope
+            if not low <= x <= high:
+                break
+            over, slope = noise(x)
+            if abs(over - most) < 1e-7:
+                return x
+        if noise(low)[0] > most:
+            # Either the range is too noisy or the least noise is inside it.
+            if not np.isfinite(self.error(np.exp((low + high) / 2), shape)):
+                return None
+            scan = np.linspace(low, high, 14)[1:-1]
+            quiet = [x for x in scan if noise(x)[0] <= most]
+            if not quiet:
+                return None
+            low = quiet[-1]
+        return brentq(lambda y: noise(y)[0] - most, low, high, xtol=1e-8)
+
+    def _noise(self, c):
+        """A function of the logarithm of the gain. It returns the logarithm of
+        the random noise and its slope. ``c`` is the shape's response."""
+        loop = c * self.noise_P
+        size, x, m = self.noise_weights * np.abs(c) ** 2, loop.real, np.abs(loop) ** 2
+
+        def noise(log):
+            K = np.exp(log)
+            distance = 1 + 2 * K * x + K * K * m  # |1 + K G|^2
+            each = size / distance
+            total = each.sum()
+            return log + 0.5 * np.log(total), (each / distance * (1 + K * x)).sum() / total
+
+        return noise
+
+    def _response(self, shape, s, Tf):
+        """The frequency response of a shape."""
+        p, i, d, _ = shape
+        if self.filter == "measurement":
+            x = s * Tf
+            return (p + i / s + d * s) / (1 + x + x * x / 2)
+        return p + i / s + d * s / (1 + s * Tf)
 
     def _top(self, low, high, shape) -> float | None:
         """The highest allowed crossover from ``low`` up, where ``high`` isn't
@@ -471,7 +644,7 @@ class _Search:
         """The gain ``K`` that puts a crossover at ``wc``."""
         s = 1j * wc
         P = np.polyval(self.num, s) / np.polyval(self.den, s)
-        return 1 / np.abs(P * _response(shape, s, self._filter(wc, shape)))
+        return 1 / np.abs(P * self._response(shape, s, self._filter(wc, shape)))
 
     def _filter(self, wc, shape):
         """The filter's time constant for a crossover at ``wc``."""
@@ -484,10 +657,14 @@ class _Search:
         s, P = self.s[keep], self.P[keep]
         Tf = self._filter(wc, shape)
         K = self._gain(wc, shape)
-        loop = K[:, None] * P * _response(shape, s, Tf[:, None])
+        loop = K[:, None] * P * self._response(shape, s, Tf[:, None])
         size = np.abs(loop)
         with np.errstate(divide="ignore"):
             peak = np.max(np.maximum(1.0, size) / np.abs(1 + loop), axis=1) / self.Ms
+        if self.random and self.random.T:
+            s, P = self.noise_s[self.fast][keep], self.noise_P[self.fast][keep]
+            program = K[:, None] * P * self._response(shape, s, Tf[:, None])
+            peak = np.maximum(peak, np.max(np.maximum(1.0, np.abs(program)) / np.abs(1 + program), axis=1) / self.Ms)
         higher = np.any((size >= 1) & (self.w[keep] > wc[:, None] * (1 + 1e-6)), axis=1)
         peak[higher | (K * self._gain_at_top(shape, Tf) > 1 - 1 / self.Ms)] = np.inf
         return peak
@@ -498,13 +675,18 @@ class _Search:
         integral and the derivative can cancel at a single frequency."""
         p, i, d, _ = shape
         w = self.w[-1]
+        if self.filter == "measurement":
+            size = np.sqrt(1 + (w * Tf) ** 4 / 4)
+            # On a plant with as many zeros as poles the derivative can still rise above w, to d/Tf.
+            rises = len(self.num) == len(self.den) and 0 < w * Tf < np.sqrt(2)
+            return abs(self.P[-1]) * ((p + i / w) / size + (d / Tf if rises else d * w / size))
         return abs(self.P[-1]) * (p + i / w + d * w / np.hypot(1.0, w * Tf))
 
     # The best design
 
     def error(self, x, shape) -> float:
         K, Tf = self._controller(x, shape)
-        return _error(self.num, self.den, tuple(K * g for g in shape[:3]), Tf)
+        return _error(self.num, self.den, tuple(K * g for g in shape[:3]), Tf, self.filter)
 
     def _controller(self, x, shape) -> tuple[float, float]:
         return (x, shape[3]) if self.ratio is None else (float(self._gain(x, shape)), float(self._filter(x, shape)))
@@ -532,7 +714,7 @@ class _Search:
 
     def _variables(self, kind) -> int:
         """How many times there are to search over: Ti, then Td, then Tf."""
-        return 1 if kind == "pi" else 2 if self.Mn == np.inf else 3
+        return 1 if kind == "pi" else 3 if self.free else 2
 
     def times(self, kind, starts, pi=None) -> _Found | None:
         """The best design over the integral, derivative and filter times.
@@ -551,10 +733,10 @@ class _Search:
             points += self._scan(n, min((point[0] for point in points), default=np.inf))
         if not points:
             # The scan can miss a small region of allowed designs. These lead into it.
-            noise, logs = self.quietest(kind) if self.Mn < np.inf else (0.0, None)
-            if noise > self.Mn:
+            noise, logs = self.quietest(kind) if self.free else (0.0, None)
+            if noise > (self.random.most if self.random else self.Mn):
                 return None
-            leads = [self.most_robust(kind)[1]] + ([logs] if self.Mn < np.inf else [])
+            leads = [self.most_robust(kind)[1]] + ([logs] if self.free else [])
             points = [(self.best(_shape(logs))[0], *np.exp(logs)) for logs in leads]
             points = [point for point in points if point[0] < np.inf]
             if not points:
@@ -623,8 +805,9 @@ class _Search:
         return self._lowest(kind, self._least_peak)
 
     def quietest(self, kind) -> tuple[float, np.ndarray]:
-        """The least gain at high frequency for a stable loop whose peaks are
-        at most ``Ms``, and the logarithms of its times."""
+        """The least gain at high frequency, or the least random noise if that
+        is limited, for a stable loop whose peaks are at most ``Ms``, and the
+        logarithms of its times."""
         noise, logs = self._lowest(kind, self._least_noise)
         if noise == np.inf:  # it doesn't tell which way to go, but the peak does
             peak, logs = self.most_robust(kind)
@@ -645,7 +828,7 @@ class _Search:
     def _lower(self, function, x) -> tuple[float, np.ndarray]:
         """The lowest value of ``function`` near the shape with the logarithms ``x``."""
         # With times far from the plant's own, rounding makes an unstable loop look stable.
-        low, high = (np.log(1e-6 / self.fastest), np.log(1e6 / self.slowest)) if self.Mn < np.inf else (-np.inf, np.inf)
+        low, high = (np.log(1e-6 / self.fastest), np.log(1e6 / self.slowest)) if self.free else (-np.inf, np.inf)
 
         def value(y):
             return min(function(_shape(y)), 1e300) if np.all((low < y) & (y < high)) else 1e300
@@ -657,10 +840,18 @@ class _Search:
 
     def _least_noise(self, shape, coarse=False) -> float:
         """The least gain at high frequency for this shape with a stable loop
-        that keeps to ``Ms``."""
-        for low, high in allowed_gains(self.P * _response(shape, self.s, shape[3]), self.Ms):
-            if np.isfinite(self.error(min(1.0001 * low, high) if low > 0 else 1e-3 * min(high, 1.0), shape)):
-                return low * _gain_at_infinity(shape)
+        that keeps to ``Ms``, or the least random noise if that is limited."""
+        c = self._response(shape, self.noise_s if self.random else self.s, shape[3])
+        for low, high in self._allowed(c) if self.random else allowed_gains(self.P * c, self.Ms):
+            K = min(1.0001 * low, high) if low > 0 else 1e-3 * min(high, 1.0)
+            if np.isfinite(self.error(K, shape)):
+                if not self.random:
+                    return low * _gain_at_infinity(shape)
+                if low == 0:
+                    return 0.0
+                if self._runs(K, shape):
+                    noise = self._noise(c)
+                    return float(np.exp(min(noise(x)[0] for x in np.linspace(np.log(K), np.log(max(K, min(high, 30 * low))), 12))))
         return np.inf
 
     def _least_peak(self, shape, coarse=False) -> float:
@@ -671,7 +862,8 @@ class _Search:
         dips = np.flatnonzero((peak < np.inf) & (peak <= padded[:-2]) & (peak <= padded[2:]))
         for i in dips[np.argsort(peak[dips])]:
             K, Tf = float(self._gain(x[i], shape)), float(self._filter(x[i], shape))
-            if np.isfinite(_error(self.num, self.den, tuple(K * g for g in shape[:3]), Tf)):
+            stable = np.isfinite(_error(self.num, self.den, tuple(K * g for g in shape[:3]), Tf, self.filter))
+            if stable and (not self.random or self._runs(K, (*shape[:3], Tf))):
                 if coarse:
                     return float(peak[i])
                 low, high = x[max(i - 1, 0)], x[min(i + 1, len(x) - 1)]
@@ -698,6 +890,8 @@ class _Search:
         ratio = logs[1] - logs[0] if len(logs) > 1 else 0.0
         if len(logs) > 2 and logs[2] - max(logs[0], logs[1]) > np.log(1e4):
             return False  # a filter so slow that the derivative part is another proportional one
+        if len(logs) > 2 and self.random and self.random.T and logs[2] < np.log(1e-4 * self.random.T):
+            return False  # a filter so fast that the program doesn't notice it
         return ratio < np.log(self.most_ratio) and logs[0] + max(0.0, ratio / 2) > np.log(1e-3 / self.fastest)
 
     def _found(self, kind, shape) -> _Found | None:
@@ -706,11 +900,6 @@ class _Search:
             return None
         K, Tf = self._controller(x, shape)
         return _Found(error, kind, tuple(K * g for g in shape[:3]), Tf)
-
-
-def _response(shape, s, Tf):
-    p, i, d, _ = shape
-    return p + i / s + d * s / (1 + s * Tf)
 
 
 def _gain_at_infinity(shape) -> float:

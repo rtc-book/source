@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from .controllers import PID
 from .margins import LoopCheck
+from .noise import program_jump
 from .references import Reference
 
 __all__ = ["TunedPID"]
@@ -46,6 +47,19 @@ class TunedPID(PID):
     Mn_limit : float or None
         The limit on ``Mn``, the controller's gain at high frequency, if one
         was asked for.
+    T : float or None
+        The sample period of the program, in seconds, if it was given. Then
+        ``jump`` is what the program does.
+    noise : float or None
+        With ``T``: the rms of the random noise in the program's output, over
+        the rms of the noise in the measurement.
+    noise_limit : float or None
+        The limit on ``noise``, if one was asked for.
+    H2 : float
+        The H2 norm of ``C/(1 + C L)``. It is infinite for a PI, a PID and a
+        PIDF with the filter on its derivative.
+    H2_limit : float or None
+        The limit on ``H2``, if one was asked for.
     """
 
     requested: str
@@ -61,6 +75,17 @@ class TunedPID(PID):
     iae: float
     Ms_limit: float | None = None
     Mn_limit: float | None = None
+    T: float | None = None
+    noise: float | None = None
+    noise_limit: float | None = None
+    H2: float = float("inf")
+    H2_limit: float | None = None
+
+    @property
+    def jump(self) -> float:
+        """How far the output moves at most when the measurement jumps by 1,
+        without the integral part. With ``T``, it is what the program does."""
+        return super().jump if self.T is None else program_jump(self, self.T)
 
     @property
     def phase_margin(self) -> float:
@@ -104,9 +129,12 @@ class TunedPID(PID):
         achieved = (f"rossover {self.wc:.4g} rad/s, phase margin {self.phase_margin:.1f}°, "
                     f"Ms {self.Ms:.2f}, Mt {self.Mt:.2f}, {'stable' if self.stable else 'unstable'}")
         if self.phase_needed is None:
-            noise = "" if self.Mn_limit is None else f" and an Mn of at most {self.Mn_limit:g}"
+            noise = "".join(f" and {text.format(limit)}" for text, limit in (
+                ("an Mn of at most {:g}", self.Mn_limit), ("random noise of at most {:g} times the measurement's", self.noise_limit),
+                ("an H2 norm of C S of at most {:g}", self.H2_limit)) if limit is not None)
+            where = " with the filter on the measurement" if self.filter == "measurement" else ""
             lines = [f"Asked for {_a(self.requested)} with peaks of S and T of at most {self.Ms_limit:g}{noise}, "
-                     f"got {_a(self.kind)}.",
+                     f"got {_a(self.kind)}{where}.",
                      f"Load error (IAE) {self.iae:.4g}, c{achieved}"]
         else:
             theta = self.phase_needed
@@ -117,7 +145,11 @@ class TunedPID(PID):
         others = [(w, m) for w, m in self.crossovers if abs(w / self.wc - 1) > 1e-6]
         if others:
             lines.append("Other crossovers: " + ", ".join(f"{w:.4g} rad/s (margin {m:.1f}°)" for w, m in others))
-        lines += [_limits(self.gain_up, self.gain_down), f"Fast noise: {_noise(self.Mn)}"]
+        lines += [_limits(self.gain_up, self.gain_down), f"Fast noise: {_noise(self.jump, self.Mn)}"]
+        if self.noise is not None:
+            lines.append(f"Random noise: its rms in the output is {self.noise:.3g} times that in the measurement, at T = {self.T:g} s")
+        if self.H2_limit is not None:
+            lines.append(f"H2 norm of C S: {self.H2:.4g}")
         lines += [f"Note: {note}" for note in self.notes]
         lines += [f"Method: {self.method}", f"Sources: {self.citation}"]
         return "\n".join(lines)
@@ -128,13 +160,14 @@ def _a(kind: str) -> str:
     return "an integrator" if kind == "i" else f"a {kind.upper()}"
 
 
-def _noise(Mn: float) -> str:
+def _noise(jump: float, Mn: float) -> str:
     """What a sudden measurement error does to the controller's output."""
-    if Mn == 0:
+    if jump == 0:
         return "an integrator doesn't pass it on (Mn is 0)"
-    if Mn == float("inf"):
+    if jump == float("inf"):
         return "without a filter, nothing limits how far it moves the output"
-    return f"a sudden measurement error of 1 moves the output by {Mn:.3g} (Mn)"
+    about = "" if not Mn else " (Mn)" if jump == Mn else f" (Mn is {Mn:.3g})"
+    return f"a sudden measurement error of 1 moves the output by {jump:.3g}{about}"
 
 
 def _limits(up: float, down: float) -> str:

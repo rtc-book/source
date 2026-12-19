@@ -92,6 +92,11 @@ class PID:
             C = C + self.Kd * s / (self.Tf * s + 1)
         return C
 
+    def __repr__(self) -> str:
+        where = f", filter={self.filter!r}" if self.filter == "measurement" else ""
+        return (f"{type(self).__qualname__}(Kp={self.Kp!r}, Ki={self.Ki!r}, Kd={self.Kd!r}, Tf={self.Tf!r}, "
+                f"kind={self.kind!r}{where})")
+
     def __str__(self) -> str:
         parts = [] if self.kind == "i" else [f"Kp = {self.Kp:.6g}"]
         parts.append(f"Ki = {self.Ki:.6g}")

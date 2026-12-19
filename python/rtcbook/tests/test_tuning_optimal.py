@@ -8,7 +8,8 @@ from plants import PLANTS
 from scipy.optimize import minimize
 
 from rtcbook.tuning import PID, check_loop
-from rtcbook.tuning.optimal import (_integral_of_size, allowed_gains, least_error, least_noise, limits_gain,
+from rtcbook.tuning.noise import Program, h2_norm, hold_delay, noise_ratio
+from rtcbook.tuning.optimal import (RandomNoise, _integral_of_size, allowed_gains, least_error, least_noise, limits_gain,
                                     load_error)
 
 S = ct.tf("s")
@@ -497,6 +498,105 @@ def test_light_resonance_with_a_noise_limit(zeta, Mn):
     assert load_error(C, P) <= 1.002 * load_error(pi, P)
 
 
+# --- with a limit on random noise -----------------------------------------
+
+@pytest.mark.parametrize("Ti, Td, Tf, K", [(2.32, 1.36, 0.50, 0.84), (2.39, 1.43, 0.78, 0.72), (2.59, 1.75, 1.50, 0.59)])
+def test_published_designs_with_a_limit_on_the_norm(Ti, Td, Tf, K):
+    """PID1 to PID3 in table 1 of Garpinger (2015), paper IV, for the limit 1.4."""
+    P, published = PLANTS["lag4"][0], PID(K, K / Ti, K * Td, Tf, "pidf", filter="measurement")
+    norm = h2_norm(published, P, 0.5)
+    C = least_error(P, "pidf", 1.4, random=RandomNoise(norm), filter="measurement")
+    assert C.filter == "measurement" and h2_norm(C, P, 0.5) == pytest.approx(norm, rel=1e-4)
+    assert peaks(C, P) <= 1.4 * 1.005
+    assert 0.95 * load_error(published, P) < load_error(C, P) < 0.99 * load_error(published, P)
+
+
+@pytest.mark.parametrize("filter", ["derivative", "measurement"])
+@pytest.mark.parametrize("name", PLANTS)
+def test_designs_with_a_limit_on_random_noise(name, filter):
+    """Both limits hold, a higher one never costs load error, and neither does
+    a derivative. The sample rate is 40 times the plant's lower test crossover."""
+    L, (wc, _) = PLANTS[name]
+    T = 2 * np.pi / (40 * wc)
+    P, program, before = L * hold_delay(T), Program(L, T), np.inf
+    tied = least_error(P, "pidf", 1.6)
+    most = max(noise_ratio(tied, program, wc), 0.1 / abs(L(1j * wc)))
+    for limit in (RandomNoise(0.4 * most, program), RandomNoise(most, program)):
+        pi, C = least_error(P, "pi", 1.6, random=limit), least_error(P, "pidf", 1.6, random=limit, filter=filter)
+        if C is None:
+            assert name == "unst" and limit.most < least_noise(P, "pidf", 1.6, random=limit, filter=filter)
+            continue
+        assert np.max(ct.feedback(C.tf * P, 1).poles().real) < 0 and peaks(C, P) <= 1.6 * 1.005
+        assert noise_ratio(C, program, wc) <= limit.most * 1.001
+        check = check_loop(C, program.plant(1 / T), 1 / T)
+        assert check.stable and max(check.Ms, check.Mt) <= 1.6 * 1.005
+        error = load_error(C, P)
+        assert error <= 1.002 * before
+        if pi:
+            assert noise_ratio(pi, program, wc) <= limit.most * 1.001 and error <= 1.002 * load_error(pi, P)
+        before = error
+    check = check_loop(tied, program.plant(1 / T), 1 / T)
+    if filter == "derivative" and max(check.Ms, check.Mt) <= 1.6:
+        assert before <= 1.002 * load_error(tied, P)
+
+
+@pytest.mark.parametrize("P, norms", [(PLANTS["motor"][0], (1e-3, 1.0, 1e6)), ((S + 2) / (S + 1), (1e-3, 1.0, 1e3))])
+def test_limit_on_the_norm_is_enough_for_any_plant(P, norms):
+    """The motor without a delay, and a plant with as many zeros as poles."""
+    for norm in norms:
+        limit = RandomNoise(norm)
+        assert limits_gain(P, "pidf", 1.4, random=limit) and not limits_gain(P, "pidf", 1.4)
+        C = least_error(P, "pidf", 1.4, random=limit, filter="measurement")
+        wc = max(w for w, _ in check_loop(C, P, 1.0).crossovers)
+        check = check_loop(C, P, wc)
+        assert check.stable and max(check.Ms, check.Mt) <= 1.4 * 1.005
+        assert h2_norm(C, P, wc) == pytest.approx(norm, rel=1e-3)
+
+
+def test_load_error_of_a_double_integrator_follows_the_norm():
+    """By dimensional analysis it is proportional to the norm to the power -6/5."""
+    P = 1 / S**2
+    errors = [load_error(least_error(P, "pidf", 1.4, random=RandomNoise(norm), filter="measurement"), P) for norm in (1.0, 1e3)]
+    assert errors[0] / errors[1] == pytest.approx(1e3**1.2, rel=5e-3)
+
+
+@pytest.mark.parametrize("filter", ["derivative", "measurement"])
+def test_lowest_random_noise_of_an_unstable_plant(filter):
+    """There is a design just above it, and none below."""
+    L, T = 1 / (S - 1), 0.1
+    P, program = L * hold_delay(T), Program(L, T)
+    lowest = least_noise(P, "pidf", 1.5, random=RandomNoise(1.0, program), filter=filter)
+    assert 1.0 < lowest < 4.0
+    assert least_error(P, "pidf", 1.5, random=RandomNoise(0.98 * lowest, program), filter=filter) is None
+    C = least_error(P, "pidf", 1.5, random=RandomNoise(1.02 * lowest, program), filter=filter)
+    assert noise_ratio(C, program, 1.0) <= 1.021 * lowest and peaks(C, P) <= 1.5 * 1.005
+    if filter == "measurement":
+        norm = least_noise(P, "pidf", 1.5, random=RandomNoise(1.0), filter=filter)
+        C = least_error(P, "pidf", 1.5, random=RandomNoise(1.02 * norm), filter=filter)
+        assert 0.95 * norm < h2_norm(C, P, 1.0) <= 1.021 * norm
+
+
+def test_gain_and_time_scale_do_not_matter_with_a_limit_on_random_noise():
+    def design(gain, w, norm):
+        L, T = gain / (S / w + 1)**4, 0.1 / w
+        limit = RandomNoise(1.6 / gain * np.sqrt(w)) if norm else RandomNoise(0.5 / gain, Program(L, T))
+        C = least_error(L if norm else L * hold_delay(T), "pidf", 1.4, random=limit, filter="measurement")
+        return C.Kp * gain, C.Ki * gain / w, C.Kd * gain * w, C.Tf * w
+
+    for norm, scale in ((True, (1e-6, 1e5)), (False, (1e6, 1e-5))):
+        assert design(*scale, norm) == pytest.approx(design(1, 1, norm), rel=0.02)
+
+
+def test_limits_that_leave_a_simpler_type():
+    """Where the noise must be very low the derivative isn't worth its noise."""
+    P = PLANTS["osc"][0]
+    C = least_error(P, "pidf", 1.4, random=RandomNoise(0.02), filter="measurement")
+    assert C.kind in ("i", "pidf") and h2_norm(C, P, 1.0) <= 0.02 * 1.001
+    assert least_error(P, "pi", 1.4, random=RandomNoise(0.02)).kind == "i"  # a PI has an infinite norm
+    with pytest.raises(ValueError, match="needs a limit on the random noise"):
+        least_error(P, "pidf", 1.4, filter="measurement")
+
+
 # --- an independent search ------------------------------------------------
 
 @pytest.mark.parametrize("name, kind", [("lag4", "pid"), ("nmp2", "pid"), ("osc", "pid"), ("intdelay", "pid"),
@@ -574,6 +674,60 @@ def test_random_starts_find_nothing_better_with_a_noise_limit(name, Mn):
         Tf = Td / 10 ** rng.uniform(-0.3, 1)
         K = min(0.5 / abs(P(1j * wc)), Mn / (1 + Td / Tf))
         x = np.log([K, 10 ** rng.uniform(0.3, 1.2) / wc, Td, Tf])
+        for step in (0.5, 0.2, 0.05, 0.02):
+            x = minimize(cost, x, method="Nelder-Mead", options={
+                "initial_simplex": np.vstack([x, x + step * np.eye(4)]), "xatol": 1e-5, "fatol": 1e-7, "maxiter": 500}).x
+        results.append(cost(x))
+    best = np.exp(min(results))
+    assert 0.99 * ours <= best <= 1.05 * ours
+
+
+@pytest.mark.parametrize("name, T, most, filter", [
+    ("motor", 5e-3, 6.0, "derivative"), ("motor", 5e-3, 6.0, "measurement"), ("intdelay", 0.02, 1.0, "measurement"),
+    ("lag4", None, 1.6, "measurement")])
+def test_random_starts_find_nothing_better_with_a_limit_on_random_noise(name, T, most, filter):
+    """All four gains are free, and breaking a limit costs a penalty. The noise
+    comes from the transfer functions in z, or from a sum over a grid."""
+    L, Ms = PLANTS[name][0], 1.4
+    P = L * hold_delay(T) if T else L
+    limit = RandomNoise(most, Program(L, T) if T else None)
+    ours = load_error(least_error(P, "pidf", Ms, random=limit, filter=filter), P)
+    scale = np.abs(np.concatenate([P.poles(), P.zeros()]))
+    scale = scale[scale > 1e-9 * np.max(scale)]
+    w = np.geomspace(1e-3 * np.min(scale), 1e3 * np.max(scale), 1500)
+    G = P(1j * w)
+    if T:
+        f = np.union1d(np.geomspace(1e-4, 1, 400), np.linspace(0, 1, 400))[1:-1] * np.pi / T
+        s, H = 2j / T * np.tan(f * T / 2), ct.sample_system(L, T, "zoh")(np.exp(1j * f * T))
+        width = np.pi / T
+    else:
+        f, width = w, np.pi
+        s, H = 1j * w, G
+
+    def response(C, s):
+        if filter == "measurement":
+            return (C.Kp + C.Ki / s + C.Kd * s) / (1 + s * C.Tf + (s * C.Tf)**2 / 2)
+        return C.Kp + C.Ki / s + C.Kd * s / (1 + s * C.Tf)
+
+    def controller(x):
+        K, Ti, Td, Tf = np.exp(np.clip(x, -40, 40))
+        return PID(K, K / Ti, K * Td, Tf, "pidf", filter=filter)
+
+    def cost(x):
+        C = controller(x)
+        loop = G * response(C, 1j * w)
+        c = response(C, s)
+        over = max(np.max(np.maximum(1, np.abs(g)) / np.abs(1 + g)) for g in (loop, c * H)) / Ms
+        noise = np.sqrt(np.trapezoid(np.abs(c / (1 + c * H))**2, f) / width)
+        error = load_error(C, P)
+        return 1e30 if not np.isfinite(error) else np.log(error) + 300 * (max(0.0, over - 1) + max(0.0, noise / most - 1))
+
+    rng = np.random.default_rng(1083)
+    wc = {"lag4": 0.4, "motor": 25.0, "intdelay": 1.0}[name]  # about where a robust loop crosses over
+    results = []
+    for _ in range(8):
+        Td = 10 ** rng.uniform(-0.5, 0.5) / wc
+        x = np.log([0.3 / abs(P(1j * wc)), 10 ** rng.uniform(0.3, 1.2) / wc, Td, Td / 10 ** rng.uniform(0, 1)])
         for step in (0.5, 0.2, 0.05, 0.02):
             x = minimize(cost, x, method="Nelder-Mead", options={
                 "initial_simplex": np.vstack([x, x + step * np.eye(4)]), "xatol": 1e-5, "fatol": 1e-7, "maxiter": 500}).x

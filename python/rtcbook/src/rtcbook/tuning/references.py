@@ -68,6 +68,14 @@ REFERENCES: dict[str, Reference] = {
         "Chapter 6 of Frontiers in Advanced Control Systems, InTech",
         "https://cdn.intechopen.com/pdfs/37947/InTech-Pid_controller_tuning_based_on_the_classification_of_stable_"
         "integrating_and_unstable_processes_in_a_parameter_plane.pdf"),
+    "soltesz2017": Reference(
+        "Soltesz, K. & Grimholt, C. & Skogestad, S.", 2017,
+        "Simultaneous design of proportional-integral-derivative controller and measurement filter by optimisation",
+        "IET Control Theory & Applications 11(3), 341-348", "https://doi.org/10.1049/iet-cta.2016.0297"),
+    "romerosegovia2014": Reference(
+        "Romero Segovia, V. & Hägglund, T. & Åström, K. J.", 2014,
+        "Design of measurement noise filters for PID control",
+        "IFAC Proceedings Volumes 47(3), 8359-8364", "https://doi.org/10.3182/20140824-6-ZA-1003.01486"),
     # Limits and robustness
     "astrom2002": Reference(
         "Åström, K. J.", 2002,

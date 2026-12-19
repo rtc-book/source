@@ -10,6 +10,7 @@ from plants import CASES, PLANTS
 import rtcbook
 from rtcbook import PID, parameters, pidtune
 from rtcbook.tuning import TunedPID, check_loop, load_error, tune
+from rtcbook.tuning.noise import Program
 
 
 def quiet(*args, **kwargs):
@@ -457,7 +458,8 @@ def test_arguments_of_the_two_modes(motor):
 
 def test_motor_needs_its_delay(motor):
     for kind, options in (("PID", "a wc"), ("PIDF", "an Mn or a wc")):
-        with pytest.raises(ValueError, match=f"L doesn't limit the gain of a {kind}: .*delay of its sampling.*"
+        advice = "Include that in L, for example" if kind == "PID" else "Give the sample period T to include that"
+        with pytest.raises(ValueError, match=f"L doesn't limit the gain of a {kind}: .*delay of its sampling. {advice}.*"
                                              f"Otherwise, give {options}, or ask for a PI"):
             pidtune(motor, kind)
     assert pidtune(motor, "PI").kind == "pi"
@@ -570,7 +572,7 @@ def test_noise_limit_and_an_unfiltered_pid():
 def test_noise_limit_on_a_plant_that_does_not_limit_the_gain(motor, delayed_motor):
     """There is a best design, but the real loop has a delay."""
     C = pidtune(motor, "PIDF", Mn=14.1)
-    assert len(C.notes) == 1 and "L itself doesn't limit the gain" in C.notes[0] and "pade(T / 2, 3)" in C.notes[0]
+    assert len(C.notes) == 1 and "L itself doesn't limit the gain" in C.notes[0] and "Give the sample period T" in C.notes[0]
     real = check_loop(C, delayed_motor, C.wc)
     assert max(real.Ms, real.Mt) > 1.1 * 1.4  # so the note is deserved
     with pytest.raises(ValueError, match="as many zeros as poles"):
@@ -630,3 +632,179 @@ def test_sampled_loop_moves_as_the_noise_gain_predicts(motor, delayed_motor):
     assert 0.8 < np.std(u) / (C.Mn * step) < 1.0
     jump = ct.forced_response(Q, t[:400], np.full(400, step)).outputs
     assert 0.7 < np.max(np.abs(jump)) / (C.Mn * step) < 1.1
+
+
+# --- as a program, and with a limit on random noise -----------------------
+
+T5 = 0.005  # the sample period of section 8.5, in seconds
+
+
+def same_gains(C, D):
+    return (C.Kp, C.Ki, C.Kd, C.Tf) == (D.Kp, D.Ki, D.Kd, D.Tf)
+
+
+def test_sample_period_gives_the_design_of_the_delay_in_the_plant(motor, delayed_motor):
+    for args, kwargs in ((("PIDF",), {}), (("PIDF", 40.0), {}), (("PI",), {"Ms": 1.7}), (("PIDF",), {"Mn": 7.0})):
+        C, D = quiet(motor, *args, T=T5, **kwargs), quiet(delayed_motor, *args, **kwargs)
+        assert same_gains(C, D) and (C.iae, C.check, C.notes) == (D.iae, D.check, D.notes)
+        assert C.T == T5 and D.T is None and D.noise is None and 0 < C.noise < np.inf
+        # The report has one line more, and for a PIDF another number for the jump.
+        ours, theirs = C.report().splitlines(), D.report().splitlines()
+        assert [a for a in ours if a not in theirs] == ours[3 if C.kind == "pidf" else 4:5] and len(ours) == len(theirs) + 1
+        assert ours[3].startswith("Fast noise") and ours[4].startswith("Random noise")
+
+
+def test_report_of_a_program(motor):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        C = pidtune(motor, "PIDF", T=T5)
+    assert C.report().splitlines()[3:5] == [
+        "Fast noise: a sudden measurement error of 1 moves the output by 11 (Mn is 14.1)",
+        "Random noise: its rms in the output is 13.2 times that in the measurement, at T = 0.005 s"]
+    assert C.noise == pytest.approx(13.17, abs=0.01) and C.noise_limit is None and C.H2 == np.inf
+    assert C.jump == pytest.approx(11.03, abs=0.02) and C.notes == ()
+
+
+def test_reports_with_a_limit_on_random_noise(motor):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        C = pidtune(motor, "PIDF", T=T5, noise=6)
+        D = pidtune(motor, "PIDF", T=T5, noise=6, filter="measurement")
+    for design in (C, D):
+        assert design.noise == pytest.approx(6, rel=1e-3) and design.noise_limit == 6.0 and design.notes == ()
+        assert max(design.Ms, design.Mt) <= 1.4 * 1.005 and design.stable
+    assert (C.filter, D.filter) == ("derivative", "measurement") and D.iae < 0.9 * C.iae
+    assert [r.year for r in C.references] == [2008, 2009, 1998, 2017]
+    assert [r.year for r in D.references] == [2008, 2009, 1998, 2017, 2015, 2014]
+    lines = D.report().splitlines()
+    assert lines[0] == ("Asked for a PIDF with peaks of S and T of at most 1.4 and random noise of at most 6 times the "
+                        "measurement's, got a PIDF with the filter on the measurement.")
+    assert lines[3].startswith("Fast noise: a sudden measurement error of 1 moves the output by ") and "Mn" not in lines[3]
+    assert lines[4] == "Random noise: its rms in the output is 6 times that in the measurement, at T = 0.005 s"
+    assert lines[5] == ("Method: least IAE with the Nyquist curve outside the Ms and Mt circles and random noise at most 6 "
+                        "times the measurement's, filter found by the search")
+    assert lines[6] == ("Sources: Garpinger & Hägglund (2008); Garpinger (2009), chapter 4; Soltesz et al. (2017), section "
+                        "4.2; Garpinger (2015), paper IV, eq. 4; Romero Segovia et al. (2014), eq. 3")
+    assert str(D).startswith("PIDF, filter on the measurement: Kp = ")
+
+
+def test_report_with_a_limit_on_the_norm():
+    C = pidtune(PLANTS["lag4"][0], "PIDF", H2=1.6, filter="measurement")
+    assert C.H2 == pytest.approx(1.6, rel=1e-3) and C.H2_limit == 1.6 and C.noise is None and C.T is None
+    lines = C.report().splitlines()
+    assert lines[0] == ("Asked for a PIDF with peaks of S and T of at most 1.4 and an H2 norm of C S of at most 1.6, got a "
+                        "PIDF with the filter on the measurement.")
+    assert lines[4] == "H2 norm of C S: 1.6"
+    assert lines[5].endswith("circles and the H2 norm of C S at most 1.6, filter found by the search")
+    assert lines[6].endswith("Garpinger (2015), paper IV, eqs. 4 and 13; Romero Segovia et al. (2014), eq. 3")
+    D = pidtune(PLANTS["lag4"][0], "PIDF", H2=1.6, filter="measurement", T=0.01)
+    assert D.noise < np.sqrt(0.01) * D.H2 < 1.02 * D.noise and len(D.report().splitlines()) == 8
+
+
+def test_combinations_that_are_refused(motor):
+    measurement = {"filter": "measurement"}
+    for kind, options, message in [
+        ("PID", {"T": T5}, "can't run as a program: Tustin's method gives it a pole at z = -1.*Ask for a PIDF"),
+        ("PIDF", {"T": 0.0}, "T must be a finite number > 0"),
+        ("PIDF", {"T": T5, "noise": np.nan}, "noise must be a finite number > 0"),
+        ("PIDF", {"H2": -1, **measurement}, "H2 must be a finite number > 0"),
+        ("PIDF", {"noise": 6}, "noise needs the sample period T too"),
+        ("PIDF", {"T": T5, "noise": 6, "wc": 50}, "noise applies only without wc; .* C.noise tells what came out"),
+        ("PIDF", {"H2": 6, "wc": 50, **measurement}, "H2 applies only without wc"),
+        ("PIDF", {"wc": 50, **measurement}, "filter='measurement' applies only without wc"),
+        ("PIDF", {"T": T5, "noise": 6, "Mn": 7}, "only one limit on the noise"),
+        ("PIDF", {"T": T5, "noise": 6, "H2": 7, **measurement}, "only one limit on the noise"),
+        ("PIDF", {"T": T5, "noise": 6, "filter_ratio": 5}, "With noise, the search finds the filter"),
+        ("PIDF", {"H2": 6, "filter_ratio": 5, **measurement}, "With H2, the search finds the filter"),
+        ("PIDF", {"H2": 6}, "H2 needs a PIDF with filter='measurement'"),
+        ("PI", {"H2": 6}, "H2 needs a PIDF with filter='measurement'"),
+        ("PI", {"T": T5, "noise": 6, **measurement}, "only a PIDF has a filter on the measurement"),
+        ("PIDF", {"Mn": 7, **measurement}, "Mn can't limit a PIDF with the filter on the measurement"),
+        ("PIDF", {"T": T5, **measurement}, "needs a limit on the random noise"),
+        ("PIDF", {"filter": "output"}, "filter must be one of"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            pidtune(motor, kind, **options)
+    assert quiet(motor, "PIDF", 50.0, filter="derivative", T=T5).noise > 10
+
+
+def test_limit_on_random_noise_that_only_a_simpler_type_needs():
+    with pytest.warns(UserWarning, match="found no PIDF with less load error than an integrator, so this is an integrator"):
+        C = pidtune(PLANTS["osc"][0], "PIDF", T=0.1, noise=0.02)
+    assert C.kind == "i" and C.filter is None and C.noise <= 0.02002 and "Fast noise: an integrator" in C.report()
+    assert C.iae > quiet(PLANTS["osc"][0], "PIDF", T=0.1, noise=0.02, filter="measurement").iae
+    assert pidtune(PLANTS["lag4"][0], "PI", T=0.5, noise=0.3).noise <= 0.3003
+
+
+def test_random_noise_too_low_for_an_unstable_plant():
+    """The advice in the error works, and isn't too careful."""
+    L = PLANTS["unst"][0]
+    for options, name in (({"T": 0.1}, "noise"), ({"T": 0.1, "filter": "measurement"}, "H2")):
+        with pytest.raises(ValueError, match=f"with an? {name} of at most 0.1. The lowest {name} found is") as error:
+            pidtune(L, "PIDF", Ms=1.6, **options, **{name: 0.1})
+        advice = float(str(error.value).split(f"try {name}=")[1].split()[0])
+        assert quiet(L, "PIDF", Ms=1.6, **options, **{name: advice}).stable
+        with pytest.raises(ValueError, match="found no PIDF"):
+            pidtune(L, "PIDF", Ms=1.6, **options, **{name: 0.95 * advice})
+    with pytest.raises(ValueError, match="and the highest limit allowed is 2. A shorter T would help"):
+        pidtune(L, "PIDF", T=1.5, noise=20)
+
+
+def program_peak(C, L, T):
+    z = np.exp(1j * np.linspace(1e-3, np.pi, 100_000)[:-1])
+    loop = ct.sample_system(C.tf, T, "tustin")(z) * ct.sample_system(L, T, "zoh")(z)
+    return np.max(np.maximum(1, np.abs(loop)) / np.abs(1 + loop))
+
+
+def test_program_that_is_less_robust_than_the_design():
+    """A first-order lag, whose gain stays high up to half the sample rate. The
+    advice in the notes works."""
+    L = PLANTS["lag1"][0]
+    C = quiet(L, "PIDF", 1.0, T=0.8)
+    peak = program_peak(C, L, 0.8)
+    assert peak > 1.1 * max(C.Ms, C.Mt)
+    assert C.notes[-1] == (f"the program is less robust than the design: at T = 0.8 s its highest peak of S and T is {peak:.2f} "
+                           f"instead of {C.Ms:.2f}. A shorter T or a lower wc brings them together")
+    assert not any("less robust" in n for n in quiet(L, "PIDF", 1.0, T=0.4).notes + quiet(L, "PIDF", 0.5, T=0.8).notes)
+
+    C = quiet(L, "PIDF", Ms=1.8, T=0.1)
+    assert program_peak(C, L, 0.1) > 5 and program_peak(quiet(L, "PIDF", Ms=1.8, T=0.05), L, 0.05) > 5
+    advice = float(C.notes[-1].split("With noise=")[1].split()[0])
+    assert C.noise <= advice < 1.01 * C.noise
+    D = quiet(L, "PIDF", Ms=1.8, T=0.1, noise=advice)
+    assert program_peak(D, L, 0.1) <= 1.005 * 1.8 and not any("less robust" in n for n in D.notes)
+
+
+def test_design_that_is_unstable_as_a_program():
+    """Only the delay of half a sample is in the design. A fast filter then
+    makes the program unstable, and the advice in the error helps."""
+    L = PLANTS["lag1"][0]
+    with pytest.raises(ValueError, match=r"stable, but not as a program with T = 0.5 s. Limit the random noise with noise"):
+        quiet(L, "PIDF", T=0.5, Mn=200.0)
+    C = quiet(L, "PIDF", T=0.5, noise=200.0)
+    real = check_loop(C, Program(L, 0.5).plant(2.0), 2.0)
+    assert real.stable and max(real.Ms, real.Mt) <= 1.4 * 1.005
+
+
+def test_plants_without_a_limit_of_their_own(motor):
+    """T adds one. With the norm alone, the report says that a real loop has a delay."""
+    assert pidtune(motor, "PIDF", T=T5).notes == ()
+    C = pidtune(motor, "PIDF", H2=100, filter="measurement")
+    assert len(C.notes) == 1 and "only H2 does" in C.notes[0] and "Give the sample period T" in C.notes[0]
+    assert pidtune(motor, "PIDF", H2=100, filter="measurement", T=T5).notes == ()
+    with pytest.raises(ValueError, match="Give the sample period T to include that. Otherwise, give an Mn or a wc"):
+        pidtune(motor, "PIDF")
+
+
+def test_program_of_a_state_space_plant(motor):
+    C, D = (pidtune(L, "PIDF", T=T5, noise=6) for L in (motor, ct.tf2ss(motor)))
+    assert C.iae == pytest.approx(D.iae, rel=1e-3) and C.noise == pytest.approx(D.noise, rel=1e-3)
+
+
+def test_simulated_program_is_as_noisy_as_the_report_says(motor):
+    n = np.random.default_rng(3).normal(0, 1, 40_000)
+    for filter in ("derivative", "measurement"):
+        C = pidtune(motor, "PIDF", T=T5, noise=6, filter=filter)
+        Q = ct.feedback(ct.ss(ct.sample_system(C.tf, T5, "tustin")), ct.sample_system(ct.ss(motor), T5, "zoh"))
+        u = ct.forced_response(Q, np.arange(len(n)) * T5, n).outputs[2000:]
+        assert np.std(u) == pytest.approx(6, rel=0.04)
