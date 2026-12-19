@@ -50,12 +50,13 @@ d.keys()
 `rtcbook.pidtune()` designs a controller for the continuous loop `L` (plant times sensor). `kind` is `"PI"`, `"PID"` or `"PIDF"` (a PID with a filtered derivative). There are two ways to use it:
 
 - `pidtune(L, kind, wc, pm=60)`: the loop crosses 0 dB at `wc` rad/s with a phase margin of `pm` degrees.
-- `pidtune(L, kind, Ms=1.4)`: the controller has the least load error (IAE) that a robust loop allows. The peaks of the sensitivity functions S and T are at most `Ms`.
+- `pidtune(L, kind, Ms=1.4)`: the controller has the least load error (IAE) that a robust loop allows. The peaks of the sensitivity functions S and T are at most `Ms`. With `Mn` you can also limit the measurement noise in the output.
 
 ### With a crossover
 
 ```python
 import control as ct
+import numpy as np
 import rtcbook
 
 p = rtcbook.parameters("T1a", examples=True)
@@ -81,7 +82,7 @@ Sources: Åström & Hägglund (1984), eqs. 9-12; Ziegler & Nichols (1942)
 - If the type you ask for can't give the margin at `wc` but a simpler one can, you get the simpler one and a warning.
 - If no type can, the `ValueError` says why.
 - A warning also tells you when the peak sensitivity Ms is above 2, which means the loop is sensitive to errors in the plant model.
-- `C.phase_margin`, `C.Ms`, `C.Mt`, `C.gain_up`, `C.gain_down` and `C.crossovers` hold the numbers in the report, and `C.references` the publications.
+- `C.phase_margin`, `C.Ms`, `C.Mt`, `C.Mn`, `C.gain_up`, `C.gain_down` and `C.crossovers` hold the numbers in the report, and `C.references` the publications.
 - `placement="fixed-ratios"` uses the rule of rtcbook 0.2.0: the integral zero is at `wc/10`. The default makes the two zeros equal.
 
 ### Without a crossover
@@ -110,9 +111,32 @@ Sources: Garpinger & Hägglund (2008); Garpinger (2009), chapter 4
 - `C.iae` is the load error. Designs with a given crossover have it too, so you can compare the two.
 - If the plant doesn't limit the gain, or no design is robust enough, the `ValueError` says what to change.
 
+### With a limit on measurement noise
+
+`Mn` limits the controller's gain at high frequency, `Kp + Kd/Tf`. That is how far the output jumps when the measurement jumps by 1. To choose it, divide the largest jump you accept in the output by the size of the sudden errors in the measurement.
+
+Here one encoder count may move the output by 50 mV:
+
+```python
+count = 2 * np.pi / 2048                   # rad
+C = rtcbook.pidtune(GP * D, "PIDF", Mn=0.05 / count)
+print(C.report())
+```
+
+This prints:
+
+```text
+@@REPORT@@
+```
+
+- The search finds the filter, so leave out `filter_ratio`.
+- `C.Mn` is the value of any design, also of one with a crossover.
+- If a PIDF can't use the derivative part under your limit, you get a PI and a warning. If no design meets it, the `ValueError` gives an `Mn` that works, if there is one.
+- [A primer on Mn](https://github.com/rtc-book/source/blob/main/python/rtcbook/docs/pid-tuning.md#a-primer-on-mn) explains the theory, how to choose a limit and what it doesn't cover.
+
 ### Sources
 
-The design methods come from the literature: mainly Åström and Hägglund's 1984 paper on phase-margin tuning, and Garpinger and Hägglund's 2008 paper on robust PID design. [How `pidtune()` designs a controller](https://github.com/rtc-book/source/blob/main/python/rtcbook/docs/pid-tuning.md) gives each formula and its source, and compares the designs with published ones. These aren't the methods of MATLAB's `pidtune()`.
+The design methods come from the literature: mainly Åström and Hägglund's 1984 paper on phase-margin tuning, Garpinger and Hägglund's 2008 paper on robust PID design, and Šekara and Mataušek's limit on measurement noise. [How `pidtune()` designs a controller](https://github.com/rtc-book/source/blob/main/python/rtcbook/docs/pid-tuning.md) gives each formula and its source, and compares the designs with published ones. These aren't the methods of MATLAB's `pidtune()`.
 
 ## Writing a controller to a C header
 

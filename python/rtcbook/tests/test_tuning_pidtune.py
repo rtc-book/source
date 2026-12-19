@@ -366,7 +366,7 @@ def test_020_design_is_still_available(motor):
 def test_docstring_example():
     result = doctest.testmod(tune)
     assert result.failed == 0 and result.attempted > 0
-    assert rtcbook.__version__ == "0.4.0"
+    assert rtcbook.__version__ == "0.5.0"
 
 
 # --- without a crossover --------------------------------------------------

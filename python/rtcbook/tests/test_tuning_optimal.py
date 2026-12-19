@@ -333,14 +333,6 @@ def test_gain_and_time_scale_do_not_matter():
 
 # --- a limit on the measurement noise ---------------------------------------
 
-def noise_limits(name):
-    """A quarter, one and four times the noise gain of the design without a limit."""
-    Mn = least_error(LIMITED[name], "pidf", 1.7).Mn
-    # A plant on which the best design is nearly an integrator gets the limit from its gain instead.
-    Mn = max(Mn, 0.1 / abs(LIMITED[name](1j * PLANTS[name][1][0])))
-    return [0.25 * Mn, Mn, 4 * Mn]
-
-
 def test_noise_gain_of_a_controller():
     assert PID(2.0, 1.0, 0.5, 0.1, "pidf").Mn == 7.0
     assert PID(2.0, 1.0, 0, 0, "pi").Mn == 2.0
@@ -367,23 +359,51 @@ def test_published_designs_with_a_noise_limit(P, gains, Tf, error):
     assert C.Mn <= Kd / Tf * (1 + 1e-9) and peaks(C, P) <= 2.0 * 1.005
 
 
+@pytest.mark.parametrize("Ms, factors", [(1.4, (1, 4)), (1.8, (0.25, 1))])
 @pytest.mark.parametrize("name", LIMITED)
-def test_designs_with_a_noise_limit(name):
+def test_designs_with_a_noise_limit(name, Ms, factors):
     """Both limits hold, a higher one never costs load error, and neither does
-    a derivative."""
+    a derivative. At the noise gain of the design with the filter at 3 times
+    the crossover, the load error is no higher than that design's."""
     P, before = LIMITED[name], np.inf
-    for Mn in noise_limits(name):
-        pi, C = (least_error(P, kind, 1.7, Mn=Mn) for kind in ("pi", "pidf"))
+    tied = least_error(P, "pidf", Ms)
+    if tied is None:
+        assert (name, Ms) == ("unst", 1.4)
+        return
+    for factor in factors:
+        # The best design for a plant with a light resonance can be an integrator, whose noise gain is 0.
+        Mn = factor * max(tied.Mn, 0.1 / abs(P(1j * PLANTS[name][1][0])))
+        pi, C = (least_error(P, kind, Ms, Mn=Mn) for kind in ("pi", "pidf"))
         if C is None:
-            assert name == "unst" and Mn < least_noise(P, "pidf", 1.7)
+            assert name == "unst" and Mn < least_noise(P, "pidf", Ms)
             continue
         assert np.max(ct.feedback(C.tf * P, 1).poles().real) < 0
-        assert C.Mn <= Mn * (1 + 1e-9) and peaks(C, P) <= 1.7 * 1.005
+        assert C.Mn <= Mn * (1 + 1e-9) and peaks(C, P) <= Ms * 1.005
         error = load_error(C, P)
         assert error <= 1.002 * before
+        if tied.Mn <= Mn:
+            assert error <= 1.002 * load_error(tied, P)
         if pi:
             assert pi.Mn <= Mn * (1 + 1e-9) and error <= 1.002 * load_error(pi, P)
         before = error
+
+
+@pytest.mark.parametrize("P, Ms, Mn, error", [
+    # Unstable plants, whose allowed designs are in a small region. Td is 0.12, 0.015 and 0.007 times Ti.
+    (delay(0.1) / ((S / 1.74561 - 1) * (S / 1.05451 + 1)), 1.7, 2928, 2.188),
+    (delay(0.1) / ((S / 0.41772 - 1) * (S / 9.50427 + 1)), 1.4, 8.196, 0.7024),
+    (delay(0.1) / ((S / 0.92094 - 1) * (S / 7.84693 + 1)), 1.4, 2356, 5.038),
+    # A flexible shaft under a strict limit. The filter time is 12 times Td.
+    (1 / (S * (S / 0.394489 + 1) * (S**2 / 1.741725 + 0.0681039 * S + 1)), 1.2, 20.73, 417.3),
+    # Two integrators and five lags. The limit is so high that Td/Tf may be in the thousands.
+    (1 / (S**2 * (S / 9.706 + 1) * (S / 2.29096 + 1) * (S / 0.398102 + 1) * (S / 0.370698 + 1) * (S / 0.146266 + 1)),
+     1.2, 1299, 1.18e7),
+])
+def test_designs_that_are_hard_to_find(P, Ms, Mn, error):
+    """The load errors are from a separate search from random starts."""
+    C = least_error(P, "pidf", Ms, Mn=Mn)
+    assert C.Mn <= Mn * (1 + 1e-9) and peaks(C, P) <= 1.005 * Ms
+    assert load_error(C, P) < 1.01 * error
 
 
 def test_noise_limit_places_the_filter_better():

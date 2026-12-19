@@ -55,8 +55,10 @@ __all__ = ["allowed_gains", "least_error", "least_noise", "least_peak", "limits_
 
 _NO_BETTER = 1e-3  # a simpler type is returned unless the error falls by more than this fraction
 _RATIOS = (0.03, 0.1, 0.25, 0.7, 2.0, 6.0, 30.0, 300.0)  # Td/Ti in the scan; the high ones are for resonant plants
-_FILTERS = (1.0, 4.0, 15.0, 60.0)  # Td/Tf in the scan, if the noise is limited
+_LOW_RATIOS = (0.003, 0.01)  # more of them if the noise is limited; they are for unstable plants
+_FILTERS = (0.03, 0.1, 0.3, 1.0, 4.0, 15.0, 60.0, 300.0, 3000.0)  # Td/Tf in the scan, if the noise is limited
 _STARTS = 3  # how many of the ratios to search from
+_FILTER_STARTS = 4  # the same if the noise is limited, each with another Td/Tf
 _TOP_PEAK = 2.0  # the unit of the peaks when the limit is being looked for
 _MAX_STEPS = 50_000  # in one stretch of time of a load error
 _ROUNDS = 6  # how often the search may be repeated with more frequencies
@@ -544,11 +546,10 @@ class _Search:
             points += self._scan(n, min((point[0] for point in points), default=np.inf))
         if not points:
             # The scan can miss a small region of allowed designs. These lead into it.
-            peak, logs = self.most_robust(kind) if self.Mn == np.inf else self.quietest(kind)
-            if peak >= (1.0 if self.Mn == np.inf else self.Mn):
-                return None
-            points = [(self.best(_shape(logs))[0], *np.exp(logs))]
-            if not np.isfinite(points[0][0]):
+            leads = [self.most_robust(kind)[1]] + ([self.quietest(kind)[1]] if self.Mn < np.inf else [])
+            points = [(self.best(_shape(logs))[0], *np.exp(logs)) for logs in leads]
+            points = [point for point in points if point[0] < np.inf]
+            if not points:
                 return None
         rough = [self._descend(np.log(point[1:1 + n]), point[0], 0.3, 1e-2) for point in points]
         rough.sort(key=lambda result: result[0])
@@ -556,6 +557,11 @@ class _Search:
         # Searches that ended at the same error most likely met, so one of them is enough for the next round.
         starts[kind] = [(error, *np.exp(y)) for i, (error, y) in enumerate(rough)
                         if i == 0 or error > (1 + _NO_BETTER) * rough[i - 1][0]]
+        if n == 3:
+            # With two limits the best design is often in a corner, where every step in one direction breaks one.
+            for step in (0.3, -0.3, 0.1, -0.1, 0.03, -0.03):
+                least, x = min((least, x), self._descend(x, least, step, 1e-4), key=lambda result: result[0])
+            return self._found(kind, _shape(x))
         for step in (0.05, 0.02, 0.02, 0.02):  # a simplex can get stuck where the load error has a crease
             error, x = self._descend(x, least, step, 1e-4)
             if error > (1 - 1e-5) * least:
@@ -570,13 +576,17 @@ class _Search:
         if n == 1:
             return [[(Ti,) for Ti in times]]
         # With a high ratio the proportional part is small, and sqrt(Ti Td) is what matters.
-        grid = [[(T / max(1.0, np.sqrt(ratio)), T * min(ratio, np.sqrt(ratio))) for T in times] for ratio in _RATIOS]
+        ratios = _RATIOS if n == 2 else _LOW_RATIOS + _RATIOS
+        grid = [[(T / max(1.0, np.sqrt(ratio)), T * min(ratio, np.sqrt(ratio))) for T in times] for ratio in ratios]
         # Controller zeros on a light resonance of the plant, and near it
         for center, width in self.light:
             grid.append([(2 * width / center**2 * x, x / (2 * width)) for x in (0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 2.0)])
         if n == 2:
             return grid
-        return [[(Ti, Td, Td / ratio) for Ti, Td in row] for row in grid for ratio in _FILTERS]
+        # With a filter pole far below the controller's zeros, the derivative part is only more proportional
+        # gain. These PIs in disguise would crowd out the better starts.
+        rows = [[(Ti, Td, Td / N) for Ti, Td in row if Td / N < 3 * Ti * (1 + N)] for row in grid for N in _FILTERS]
+        return [row for row in rows if row]
 
     def _scan(self, n, best) -> list[tuple[float, ...]]:
         """The best points of a few of the ratios Td/Ti."""
@@ -590,7 +600,14 @@ class _Search:
                     best = min(best, error)
             if top[0] < np.inf:
                 scanned.append(top)
-        return sorted(scanned)[:_STARTS]
+        scanned.sort()
+        if n < 3:
+            return scanned[:_STARTS]
+        # Neighbours lead to the same design, so take the best point for each ratio Td/Tf.
+        best_of = {}
+        for point in scanned:
+            best_of.setdefault(round(np.log(point[2] / point[3]), 6), point)
+        return list(best_of.values())[:_FILTER_STARTS]
 
     def most_robust(self, kind) -> tuple[float, np.ndarray]:
         """The least peak of S and T over ``Ms`` for a stable loop, and the
@@ -600,22 +617,29 @@ class _Search:
     def quietest(self, kind) -> tuple[float, np.ndarray]:
         """The least gain at high frequency for a stable loop whose peaks are
         at most ``Ms``, and the logarithms of its times."""
-        return self._lowest(kind, self._least_noise)
+        noise, logs = self._lowest(kind, self._least_noise)
+        if noise == np.inf:  # it doesn't tell which way to go, but the peak does
+            peak, logs = self.most_robust(kind)
+            if peak < 1:
+                noise, logs = self._lower(self._least_noise, logs)
+        return noise, logs
 
     def _lowest(self, kind, function) -> tuple[float, np.ndarray]:
         """The lowest value of ``function`` of a shape that was found, and the
         logarithms of the shape's times."""
-        n = self._variables(kind)
-        scanned = sorted((function(_shape(np.log(x)), coarse=True), *x) for row in self._grid(n) for x in row)
+        scanned = sorted((function(_shape(np.log(x)), coarse=True), *x) for row in self._grid(self._variables(kind)) for x in row)
         best = (scanned[0][0], np.log(scanned[0][1:]))
         for value, *x in scanned[:_STARTS]:
             if 0 < value < np.inf:
-                x = np.log(x)
-                result = minimize(lambda y: min(function(_shape(y)), 1e300), x, method="Nelder-Mead",
-                                  options={"initial_simplex": np.vstack([x, x + 0.3 * np.eye(n)]),
-                                           "xatol": 1e-3, "fatol": 1e-5 * value, "maxiter": 200})
-                best = min(best, (float(result.fun), result.x), key=lambda b: b[0])
+                best = min(best, self._lower(function, np.log(x)), key=lambda b: b[0])
         return best
+
+    def _lower(self, function, x) -> tuple[float, np.ndarray]:
+        """The lowest value of ``function`` near the shape with the logarithms ``x``."""
+        result = minimize(lambda y: min(function(_shape(y)), 1e300), x, method="Nelder-Mead",
+                          options={"initial_simplex": np.vstack([x, x + 0.3 * np.eye(len(x))]),
+                                   "xatol": 1e-3, "fatol": 1e-5 * min(function(_shape(x)), 1e300), "maxiter": 200})
+        return float(result.fun) if result.fun < 1e300 else np.inf, result.x
 
     def _least_noise(self, shape, coarse=False) -> float:
         """The least gain at high frequency for this shape with a stable loop

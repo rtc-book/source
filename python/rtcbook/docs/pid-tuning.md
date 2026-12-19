@@ -5,6 +5,8 @@
 - `pidtune(L, kind, wc, pm)`: the loop C·L crosses 0 dB at `wc` with the phase margin `pm`. [Part 1](#part-1-a-given-crossover) explains it.
 - `pidtune(L, kind)`: no crossover is given. The controller has the least load error that a robust loop allows. [Part 2](#part-2-no-crossover-given) explains it.
 
+Without a crossover you can also limit how much measurement noise reaches the controller's output: `pidtune(L, "PIDF", Mn=16.3)`. [Part 3](#part-3-a-limit-on-measurement-noise) explains it, and starts with [a primer on Mn](#a-primer-on-mn).
+
 This note gives each formula, where it is published, and which function in `rtcbook.tuning` uses it. The numbers in brackets refer to the list at the end.
 
 # Part 1: a given crossover
@@ -192,11 +194,126 @@ A filter makes the load error larger, and keeps the measurement noise from being
 | 5 times | 1.7 | 0.62 | 4.9 |
 | 10 times | 1.4 | 0.50 | 12 |
 
-If your measurement has little noise, `filter_ratio=5` or `10` gives a better design. The default PIDF had less load error than the PI for all 134 processes, by 12% at least.
+If your measurement has little noise, `filter_ratio=5` or `10` gives a better design. If you know how large the noise is, use `Mn` instead (Part 3). The default PIDF had less load error than the PI for all 134 processes, by 12% at least.
 
 ## Which type you get
 
 A simpler type than you asked for is returned, with a warning, if the one you asked for isn't at least 0.1% better. That happens with lightly damped plants, where even a PI can turn into an integrator. If no design meets the limit, the error gives the lowest peak that was found and, if one exists, a limit that works.
+
+# Part 3: a limit on measurement noise
+
+## A primer on Mn
+
+### What measurement noise does
+
+Every measurement has errors. An encoder's reading jumps by whole counts, and an analog input picks up electrical noise. The controller can't tell these errors from motion, so it acts on them, and its output moves although nothing happened.
+
+Call the error n. The controller sees the reference r minus the measurement y + n, and the plant turns the controller's output u into y:
+
+```
+u = C (r − y − n)        y = L u
+```
+
+Solve for u:
+
+```
+u = C S (r − n)          S = 1/(1 + C L)
+```
+
+So noise reaches the output through **C·S**, and how strongly depends on its frequency:
+
+| Frequency of the noise | Size of C·S | Why |
+|---|---|---|
+| Far below the crossover | about 1/\|L\| | The loop gain is high. The loop moves the plant to follow the error, whatever the controller is. |
+| Far above the crossover | about \|C\| | The loop gain is low, so S is about 1. The noise passes through the controller, and nothing comes back through the plant. |
+
+For the motor of section 8.5, with the design shown below, \|C·S\| is 0.003 at 1 rad/s, 5.1 at the crossover (41 rad/s), 12.5 at 100 rad/s and 16.1 at 1000 rad/s. Fast noise is the problem, and for fast noise the controller's own gain decides.
+
+### What Mn is
+
+**Mn is the controller's gain at high frequency**, the value that \|C\| approaches:
+
+| Controller | Mn |
+|---|---|
+| Integrator | 0 |
+| PI | Kp |
+| PIDF | Kp + Kd/Tf |
+| PID without a filter | infinite |
+
+With Kd = Kp·Td, the PIDF's value is Kp·(1 + Td/Tf) [6, sec. 6.3]. The derivative part is what makes it large, and the filter is what keeps it finite. Šekara and Mataušek [12, eq. 4 and below] use this number to limit the noise. `C.Mn` holds it for every design.
+
+Mn has the units of the output over those of the measurement: V/rad for the motor.
+
+### Three ways to read it
+
+- **A jump.** When the measurement jumps by 1, the output of C jumps by Mn.
+- **An error that alternates.** If you convert C with Tustin's method, the program's gain at half the sample rate is exactly Mn. So an error that changes sign at every sample is multiplied by Mn. One single jump moves a program's output a little less, by Kp + Ki·T/2 + Kd/(Tf + T/2) for a sample period T.
+- **Random noise.** If the error is random and independent from sample to sample, the rms of the output's noise is Mn times the rms of the error, or somewhat less. In a simulation of the motor at 5 ms it was 0.98 times that for Mn = 1 and 0.82 times that for Mn = 56.
+
+### How to choose it
+
+Divide the largest jump you accept in the output by the size of the sudden errors in the measurement.
+
+For the motor, the encoder has 2048 counts per revolution, so one count is 2π/2048 = 0.00307 rad. If one count may move the output by 50 mV, then Mn = 0.05/0.00307 = 16.3 V/rad.
+
+For random noise, divide the rms that you accept in the output by the rms of the noise.
+
+### What it costs
+
+Less noise means more load error. These are the best designs for the motor, with the half-sample delay of a 5 ms period and peaks of at most 1.4:
+
+@@COST@@
+
+There are two reasons:
+
+- **The gain at the crossover is fixed by the plant.** It must be 1/\|L\|, which grows with the crossover. For this motor it is 4.4 V/rad at 41 rad/s.
+- **Lead costs gain.** A motor's position loop needs lead at the crossover, and lead means that the controller's gain rises with frequency. With Mn = 16.3 it ends 3.7 times higher than at the crossover.
+
+So a lower Mn forces a lower crossover, and a slower loop rejects loads less. Without the delay, the motor at these speeds is nearly a double integrator, k/s². For that plant the load error is proportional to Mn^(−3/2): half the noise costs 2.8 times the load error. With the delay, a higher Mn gains less than that.
+
+Under a strict limit the derivative part isn't worth its noise any more. Then the best design is a PI, and `pidtune()` returns one, with a warning. Garpinger [5, paper IV] describes the same order, from PID to PI to an integrator.
+
+### What it doesn't cover
+
+- **Slow errors.** Below the crossover the loop follows the measurement with its errors, whatever the controller is. Only a better sensor helps.
+- **Where the noise stops.** Mn counts all high frequencies alike. If the noise ends not far above the crossover, a controller made for that noise can do better. We compared them on 21 plants with noise up to 12 times the crossover. The controller made for it had 8% less load error (median), and 20% less at best.
+- **Roll-off.** \|C·S\| levels off at Mn instead of falling, because the filter acts on the derivative only. A second-order filter on the whole measurement would make it fall. This package doesn't have one.
+
+### Other measures in the literature
+
+| Measure | What to know |
+|---|---|
+| The ratio of the variances, σu²/σn² [5, eq. 3.7] | It is what you want to know, but you need the spectrum of the noise. |
+| The H2 norm of C·S [5, eq. 3.8] | It is the rms of the output for white noise without any limit in frequency. For a PIDF it is infinite, because \|C·S\| doesn't fall. It needs a controller with roll-off. |
+| The peak of \|C·S\| [5, eq. 3.10] | σu/σn is never above it, whatever the spectrum [13, eq. 24]. With integral action it is never below 1/\|L(0)\|, so on a plant without an integrator a strict limit can't be met. |
+| Mn [12] | It needs no spectrum, it is simple to compute, and you can read it as a jump. |
+
+## The method
+
+`pidtune(L, "PIDF", Ms=1.4, Mn=16.3)` looks for the least load error with the peaks of \|S\| and \|T\| at most `Ms` and Kp + Kd/Tf at most `Mn`. Garpinger [5, eq. 3.12] states this problem with the H2 norm and a second-order filter. Šekara and Mataušek [12] solve it with Mn, for a controller whose filter acts on all three parts. This code solves it with the search of Part 2, changed in two ways:
+
+- **The filter time Tf is a third time to search over**, next to Ti and Td. It isn't tied to the crossover, so `filter_ratio` doesn't apply. The scan for a start covers nine ratios Td/Tf for each ratio Td/Ti.
+- **The gain is capped.** For given times the controller is K·(1 + 1/(s·Ti) + s·Td/(Tf·s + 1)), so Mn is K·(1 + Td/Tf), and K may be at most Mn/(1 + Td/Tf).
+
+### What the search for the filter is worth
+
+Part 2 puts the filter at 3 times the crossover. We took those designs for the 16 test plants, and asked for the least load error at the same Mn and the same `Ms`:
+
+@@SAME@@
+
+### A plant that doesn't limit the gain
+
+With `Mn` there is a best design even for the motor without any delay, because Mn bounds Kp and Kd/Tf, and the peaks bound Ki. But the real loop does have a delay. @@NODELAY@@ So the report has a note, and the advice of Part 2 stays: put the delay in the model. A plant with as many zeros as poles is refused, because there Ki has no bound.
+
+### A limit that is too low
+
+An unstable plant needs a controller of some strength. If `Mn` is below that, the error gives the lowest Mn that was found, and a value that works.
+
+### Comparison with published designs
+
+Table 3 of [12] lists designs for Ms = 2. Their filter acts on all three parts, and only Ms is limited, not Mt. We asked for a PIDF with the same Ms and Mn:
+
+@@PUBLISHED@@
 
 # Limits
 
@@ -222,3 +339,5 @@ MATLAB's `pidtune()` uses a different method, described in US patents 8,467,888 
 9. Garpinger, O. (2009). [*Design of Robust PID Controllers with Constrained Control Signal Activity*](https://lup.lub.lu.se/search/files/3401075/8146224.pdf). Licentiate thesis, Lund University.
 10. Åström, K. J., Panagopoulos, H. & Hägglund, T. (1998). Design of PI controllers based on non-convex optimization. *Automatica* 34(5), 585–601. [doi:10.1016/S0005-1098(98)00011-9](https://doi.org/10.1016/S0005-1098(98)00011-9)
 11. Garpinger, O. (2015). [*Optimal PI and PID Parameters for a Batch of Benchmark Process Models Representative for the Process Industry*](https://lup.lub.lu.se/search/files/3206187/7792239.pdf). Report TFRT-7645, Lund University.
+12. Šekara, T. B. & Mataušek, M. R. (2012). [PID controller tuning based on the classification of stable, integrating and unstable processes in a parameter plane](https://cdn.intechopen.com/pdfs/37947/InTech-Pid_controller_tuning_based_on_the_classification_of_stable_integrating_and_unstable_processes_in_a_parameter_plane.pdf). Chapter 6 of *Frontiers in Advanced Control Systems*, InTech.
+13. Soltesz, K., Grimholt, C. & Skogestad, S. (2017). [Simultaneous design of proportional–integral–derivative controller and measurement filter by optimisation](https://lup.lub.lu.se/search/files/16435311/soltesz16.pdf). *IET Control Theory & Applications* 11(3), 341–348. [doi:10.1049/iet-cta.2016.0297](https://doi.org/10.1049/iet-cta.2016.0297)
