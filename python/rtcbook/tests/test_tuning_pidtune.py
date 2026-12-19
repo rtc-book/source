@@ -529,6 +529,21 @@ def test_report_with_a_noise_limit(delayed_motor):
                         "Garpinger (2015), eq. 3.12")
 
 
+@pytest.mark.parametrize("name, kind, options, gains", [
+    ("motor", "PIDF", {"wc": 50.0, "pm": 60.0}, (1.42771919, 3.85785724, 0.127376694, 0.00666666667)),
+    ("lag4", "PI", {"wc": 0.2, "pm": 60.0}, (0.28430751, 0.20871299, 0, 0)),
+    ("lag3", "PID", {"wc": 0.8, "pm": 60.0}, (2.09505596, 0.898992551, 1.22060508, 0)),
+    ("lag4", "PIDF", {"Ms": 1.4}, (0.447819379, 0.311401921, 0.875877192, 1.29992962)),
+    ("lag4", "PID", {"Ms": 1.8}, (1.98575404, 0.823234852, 2.48269821, 0)),
+    ("unst", "PIDF", {"Ms": 1.8}, (5.14232238, 9.96087672, 0.165649006, 0.0615305768)),
+    ("osc", "PIDF", {"Ms": 1.8}, (0.000442734369, 0.301500764, 0.642368757, 0.30827709)),
+    ("intlag", "PI", {"Ms": 1.4}, (2.73293822, 3.37167456, 0, 0)),
+])
+def test_designs_without_a_noise_limit_are_those_of_040(name, kind, options, gains):
+    C = quiet(PLANTS[name][0] * (ct.tf(*ct.pade(0.1, 3)) if options.get("Ms") else 1), kind, **options)
+    assert (C.Kp, C.Ki, C.Kd, C.Tf) == pytest.approx(gains, rel=1e-6)
+
+
 def test_every_design_tells_its_noise_gain(motor, delayed_motor):
     C = pidtune(motor, "PIDF", 50)
     assert C.Mn == pytest.approx(20.534, abs=0.001) and C.Mn_limit is None
@@ -560,6 +575,9 @@ def test_noise_limit_on_a_plant_that_does_not_limit_the_gain(motor, delayed_moto
     assert max(real.Ms, real.Mt) > 1.1 * 1.4  # so the note is deserved
     with pytest.raises(ValueError, match="as many zeros as poles"):
         pidtune(ct.tf([1, 2], [1, 1]), "PIDF", Mn=5.0)
+    # At a strict limit a filter at 3 times the crossover would limit the gain, but here the filter is free.
+    assert len(pidtune(motor, "PIDF", Ms=1.2, Mn=56.0).notes) == 1
+    assert pidtune(delayed_motor, "PIDF", Ms=1.2, Mn=56.0).notes == ()
 
 
 def test_noise_limit_too_low_for_an_unstable_plant():
@@ -572,10 +590,30 @@ def test_noise_limit_too_low_for_an_unstable_plant():
     with pytest.raises(ValueError, match="found no PIDF"):
         pidtune(L, "PIDF", Ms=1.7, Mn=0.95 * advice)
     # Where no Mn helps, the error is about the peaks.
-    with pytest.raises(ValueError, match="The lowest peak found is"):
+    with pytest.raises(ValueError, match="The lowest peak found is 2.35, and the highest limit allowed is 2"):
         pidtune(PLANTS["unst"][0] * ct.tf(*ct.pade(0.5, 4)), "PIDF", Mn=5.0)
+    # With the filter at 3 times the crossover the lowest peak here is 2.02, but with a free one it is below 2.
+    L = PLANTS["unst"][0] * ct.tf(*ct.pade(0.3, 4))
+    with pytest.raises(ValueError, match=r"so try Ms=1\.\d+ or more") as error:
+        pidtune(L, "PIDF", Mn=20.0)
+    assert quiet(L, "PIDF", Ms=float(str(error.value).split("try Ms=")[1].split()[0]), Mn=100.0).stable
     with pytest.raises(ValueError, match="tune -L and negate the gains"):
         pidtune(-PLANTS["lag3"][0], "PIDF", Mn=5.0)
+
+
+def test_advice_where_both_limits_are_too_strict():
+    """With Mn the filter is free, and then a lower peak is possible than with
+    the filter at 3 times the crossover. Following the advice leads to a design."""
+    s = ct.tf("s")
+    L = ct.tf(*ct.pade(0.1, 3)) / ((s / 0.92094 - 1) * (s / 7.84693 + 1))
+    with pytest.raises(ValueError, match=r"The lowest peak found is 1\.(39|4\d), so try Ms=1\.4\d or more") as error:
+        pidtune(L, "PIDF", Ms=1.2, Mn=3.0)
+    Ms = float(str(error.value).split("try Ms=")[1].split()[0])
+    with pytest.raises(ValueError, match="so try Mn=") as error:
+        pidtune(L, "PIDF", Ms=Ms, Mn=3.0)
+    Mn = float(str(error.value).split("try Mn=")[1].split()[0])
+    C = quiet(L, "PIDF", Ms=Ms, Mn=Mn)
+    assert C.stable and C.Mn <= Mn * (1 + 1e-9) and max(C.Ms, C.Mt) <= 1.005 * Ms
 
 
 def test_sampled_loop_moves_as_the_noise_gain_predicts(motor, delayed_motor):

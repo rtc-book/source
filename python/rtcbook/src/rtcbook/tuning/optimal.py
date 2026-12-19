@@ -295,12 +295,17 @@ def least_error(P: ct.TransferFunction, kind: str, Ms: float, filter_ratio: floa
     return PID(Kp, Ki * unit, Kd / unit, found.Tf / unit, found.kind)
 
 
-def least_peak(P: ct.TransferFunction, kind: str, filter_ratio: float = 3.0) -> float:
+def least_peak(P: ct.TransferFunction, kind: str, filter_ratio: float | None = 3.0) -> float:
     """The lowest limit on the peaks of S and T that a controller of this
     ``kind`` was found to meet, or infinity if none was found that gives a
-    stable loop. It tells how robust a loop with ``P`` can be."""
+    stable loop. It tells how robust a loop with ``P`` can be. With a
+    ``filter_ratio`` of ``None``, a PIDF may have any filter."""
     num, den, *_ = _scaled(P)
-    return _Search(num, den, _TOP_PEAK, filter_ratio if kind == "pidf" else None).most_robust(kind)[0] * _TOP_PEAK
+    if kind == "pidf" and filter_ratio is None:
+        search = _Search(num, den, _TOP_PEAK, Mn=1.0)  # see least_noise
+    else:
+        search = _Search(num, den, _TOP_PEAK, filter_ratio if kind == "pidf" else None)
+    return search.most_robust(kind)[0] * _TOP_PEAK
 
 
 def least_noise(P: ct.TransferFunction, kind: str, Ms: float) -> float:
@@ -546,7 +551,10 @@ class _Search:
             points += self._scan(n, min((point[0] for point in points), default=np.inf))
         if not points:
             # The scan can miss a small region of allowed designs. These lead into it.
-            leads = [self.most_robust(kind)[1]] + ([self.quietest(kind)[1]] if self.Mn < np.inf else [])
+            noise, logs = self.quietest(kind) if self.Mn < np.inf else (0.0, None)
+            if noise > self.Mn:
+                return None
+            leads = [self.most_robust(kind)[1]] + ([logs] if self.Mn < np.inf else [])
             points = [(self.best(_shape(logs))[0], *np.exp(logs)) for logs in leads]
             points = [point for point in points if point[0] < np.inf]
             if not points:
@@ -636,9 +644,15 @@ class _Search:
 
     def _lower(self, function, x) -> tuple[float, np.ndarray]:
         """The lowest value of ``function`` near the shape with the logarithms ``x``."""
-        result = minimize(lambda y: min(function(_shape(y)), 1e300), x, method="Nelder-Mead",
+        # With times far from the plant's own, rounding makes an unstable loop look stable.
+        low, high = (np.log(1e-6 / self.fastest), np.log(1e6 / self.slowest)) if self.Mn < np.inf else (-np.inf, np.inf)
+
+        def value(y):
+            return min(function(_shape(y)), 1e300) if np.all((low < y) & (y < high)) else 1e300
+
+        result = minimize(value, x, method="Nelder-Mead",
                           options={"initial_simplex": np.vstack([x, x + 0.3 * np.eye(len(x))]),
-                                   "xatol": 1e-3, "fatol": 1e-5 * min(function(_shape(x)), 1e300), "maxiter": 200})
+                                   "xatol": 1e-3, "fatol": 1e-5 * value(x), "maxiter": 200})
         return float(result.fun) if result.fun < 1e300 else np.inf, result.x
 
     def _least_noise(self, shape, coarse=False) -> float:

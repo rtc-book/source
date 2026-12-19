@@ -450,6 +450,33 @@ def test_lowest_noise_gain_of_an_unstable_plant():
     assert least_noise(-LIMITED["lag4"], "pi", 1.4) == np.inf
 
 
+def test_lowest_noise_gain_near_the_edge_of_what_is_possible():
+    """The search for it once ran off to times of 10^19, where rounding makes an
+    unstable loop look stable, and returned 0."""
+    P = delay(0.02) / (S * (S - 1) * (S / 50 + 1))
+    lowest = least_noise(P, "pidf", 1.22)
+    assert 5 < lowest < np.inf
+    C = least_error(P, "pidf", 1.22, Mn=1.02 * lowest)
+    assert C.Mn <= 1.02 * lowest and peaks(C, P) <= 1.22 * 1.005
+
+
+def test_region_that_the_scan_misses():
+    """Just above the lowest noise gain of an unstable plant."""
+    P = delay(0.1, 4) / (S - 1)
+    C = least_error(P, "pidf", 1.4, Mn=4.22)
+    assert C.Mn <= 4.22 * (1 + 1e-9) and peaks(C, P) <= 1.4 * 1.005
+
+
+@pytest.mark.parametrize("Mn", [1e-5, 1e-9])
+def test_crossover_far_below_the_plants_pole(Mn):
+    """It is at about Mn, and the pole at 100 rad/s."""
+    P = 1 / (S * (0.01 * S + 1))
+    for kind in ("pi", "pidf"):
+        C = least_error(P, kind, 1.4, Mn=Mn)
+        check = check_loop(C, P, Mn)
+        assert check.stable and max(check.Ms, check.Mt) <= 1.4 * 1.005 and C.Mn <= Mn * (1 + 1e-9)
+
+
 def test_gain_and_time_scale_do_not_matter_with_a_noise_limit():
     C = least_error(LIMITED["lag4"], "pidf", 1.4, Mn=5.0)
     for gain, w in ((1e-6, 1e5), (1e6, 1e-5)):
@@ -516,3 +543,40 @@ def test_random_starts_find_nothing_better(name, kind):
     best = np.exp(min(results))
     assert best >= 0.99 * load_error(ours, P)
     assert best <= 1.05 * load_error(ours, P)  # so the comparison means something
+
+
+@pytest.mark.parametrize("name, Mn", [("lag4", 1.0), ("motor", 14.1), ("intdelay", 4.2)])
+def test_random_starts_find_nothing_better_with_a_noise_limit(name, Mn):
+    """All four gains are free, and breaking a limit costs a penalty."""
+    P, Ms = LIMITED[name], 1.4
+    ours = load_error(least_error(P, "pidf", Ms, Mn=Mn), P)
+    scale = np.abs(np.concatenate([P.poles(), P.zeros()]))
+    scale = scale[scale > 1e-9 * np.max(scale)]
+    w = np.geomspace(1e-3 * np.min(scale), 1e3 * np.max(scale), 1500)
+    G = P(1j * w)
+
+    def controller(x):
+        K, Ti, Td, Tf = np.exp(np.clip(x, -40, 40))
+        return PID(K, K / Ti, K * Td, Tf, "pidf")
+
+    def cost(x):
+        C = controller(x)
+        loop = G * (C.Kp + C.Ki / (1j * w) + 1j * w * C.Kd / (1 + 1j * w * C.Tf))
+        over = np.max(np.maximum(1, np.abs(loop)) / np.abs(1 + loop)) / Ms
+        error = load_error(C, P)
+        return 1e30 if not np.isfinite(error) else np.log(error) + 300 * (max(0.0, over - 1) + max(0.0, C.Mn / Mn - 1))
+
+    rng = np.random.default_rng(1083)
+    wc = {"lag4": 0.4, "motor": 40.0, "intdelay": 2.5}[name]  # about where a robust loop crosses over
+    results = []
+    for _ in range(8):
+        Td = 10 ** rng.uniform(-0.5, 0.5) / wc
+        Tf = Td / 10 ** rng.uniform(-0.3, 1)
+        K = min(0.5 / abs(P(1j * wc)), Mn / (1 + Td / Tf))
+        x = np.log([K, 10 ** rng.uniform(0.3, 1.2) / wc, Td, Tf])
+        for step in (0.5, 0.2, 0.05, 0.02):
+            x = minimize(cost, x, method="Nelder-Mead", options={
+                "initial_simplex": np.vstack([x, x + step * np.eye(4)]), "xatol": 1e-5, "fatol": 1e-7, "maxiter": 500}).x
+        results.append(cost(x))
+    best = np.exp(min(results))
+    assert 0.99 * ours <= best <= 1.05 * ours

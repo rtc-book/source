@@ -391,9 +391,11 @@ def _least_load_error(L, kind, Ms, filter_ratio, Mn) -> tuple[TunedPID, list[str
         raise ValueError(_no_limit(plant, kind, Mn))
     C = least_error(plant, kind, Ms, filter_ratio, Mn)
     if C is None:
-        lowest = np.inf if Mn is None else least_noise(plant, kind, Ms)
-        raise ValueError(_nothing_robust(plant, kind, Ms, filter_ratio) if lowest == np.inf else
-                         _too_quiet(kind, Ms, Mn, lowest))
+        ratio = filter_ratio if Mn is None else None  # with Mn, the filter is free
+        peak = least_peak(plant, kind, ratio)
+        noise = least_noise(plant, kind, Ms) if Mn is not None and peak <= Ms else np.inf
+        raise ValueError(_too_quiet(kind, Ms, Mn, noise) if 0 < noise < np.inf else
+                         _nothing_robust(plant, kind, Ms, ratio, peak))
 
     # Judge it with a model that is accurate at the crossover that resulted.
     wc = max((w for w, _ in check_loop(C, plant, middle).crossovers), default=middle)
@@ -406,7 +408,7 @@ def _least_load_error(L, kind, Ms, filter_ratio, Mn) -> tuple[TunedPID, list[str
     if C.kind != kind:
         alerts.append(f"found no {kind.upper()} with less load error than {_a(C.kind)}, so this is {_a(C.kind)}")
     notes = []
-    if Mn is not None and not limits_gain(plant, kind, Ms):
+    if Mn is not None and not limits_gain(plant, "pi" if kind == "pi" else "pid", Ms):  # a PID, because the filter is free
         notes.append(f"L itself doesn't limit the gain, only Mn does. A real loop has a limit, {_DELAY}")
     cite = REFERENCES["garpinger2008"], REFERENCES["garpinger2009"]
     method = "least IAE with the Nyquist curve outside the Ms and Mt circles"
@@ -453,9 +455,8 @@ def _too_quiet(kind, Ms, Mn, lowest) -> str:
             f"{Mn:g}. The lowest Mn found is {lowest:.3g}, so try Mn={needed:.6g} or more. A higher Ms may also help.")
 
 
-def _nothing_robust(plant, kind, Ms, filter_ratio) -> str:
+def _nothing_robust(plant, kind, Ms, filter_ratio, lowest) -> str:
     """The message for when no design meets the limit on the peaks."""
-    lowest = least_peak(plant, kind, filter_ratio)
     if not np.isfinite(lowest):
         message = f"found no {kind.upper()} controller that makes the closed loop stable. "
         if np.isfinite(least_peak(-plant, kind, filter_ratio)):
