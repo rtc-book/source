@@ -117,7 +117,10 @@ def separate_search(P, kind, Ms, measure, most, filter, program, ours, rng) -> P
         top = abs(G[-1]) * np.max(np.abs(response(PID(C.Kp, 0, C.Kd, C.Tf, C.kind, filter=C.filter), 1j * ends)) * (w[-1] / ends))
         loud, program_peak = noise(C)
         over = max(max(peak(loop), program_peak) / Ms, top / (1 - 1 / Ms))
-        error = load_error(C, P)
+        try:
+            error = load_error(C, P)
+        except np.linalg.LinAlgError:  # gains so far off that the numbers overflow
+            return 1e6
         if not np.isfinite(error):  # unstable: go to where it is less so
             return 1e3 + np.log1p(max(0, np.max(ct.feedback(C.tf * P, 1).poles().real)))
         return np.log(error) + 300 * max(0, over - 1) + 300 * max(0, loud - 1)
@@ -215,11 +218,14 @@ def main():
         args.filter = "measurement"
     elif args.limit == "Mn" and args.filter == "measurement":
         parser.error("Mn can't limit a PIDF with the filter on the measurement")
+    jobs = [(seed, args.limit, args.filter) for seed in range(args.first, args.first + args.count)]
+    rows = []
     with Pool(args.jobs) as pool:
-        rows = pool.map(compare, [(seed, args.limit, args.filter) for seed in range(args.first, args.first + args.count)], chunksize=1)
-    if args.save:
-        with open(args.save, "w") as file:
-            json.dump(rows, file, indent=1)
+        for row in pool.imap(compare, jobs, chunksize=1):
+            rows.append(row)
+            if args.save:
+                with open(args.save, "w") as file:
+                    json.dump(rows, file, indent=1)
 
     ours = [r for r in rows if r["returned"]]
     print(f"{len(rows)} plants, a design for {len(ours)}")
