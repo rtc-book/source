@@ -437,7 +437,13 @@ def test_simpler_type_without_a_crossover():
 
 def test_arguments_of_the_two_modes(motor):
     for options, message in [
-        ({"wc": 50.0, "Ms": 1.4}, "Ms applies only without wc"),
+        ({"wc": 50.0, "Ms": 1.4, "placement": "equal-zeros"}, "Ms with wc asks for the least load error"),
+        ({"wc": 50.0, "Ms": 1.4, "integral_ratio": 5.0}, "integral_ratio applies only to placement='fixed-ratios'"),
+        ({"wc": 50.0, "Ms": 2.1}, "Ms must be above 1 and at most 2"),
+        ({"wc": 50.0, "Ms": 1.4, "pm": 90.0}, "need a finite wc > 0 and 0 < pm < 90 degrees"),
+        ({"wc": 0.0, "Ms": 1.4}, "need a finite wc > 0 and 0 < pm < 90 degrees"),
+        ({"placement": "least-error"}, "placement applies only to"),
+        ({"wc": 50.0, "placement": "best"}, "placement must be one of"),
         ({"pm": 60.0}, "pm applies only to a design for a given crossover"),
         ({"placement": "equal-zeros"}, "placement applies only to"),
         ({"integral_ratio": 10.0}, "integral_ratio applies only to"),
@@ -454,6 +460,77 @@ def test_arguments_of_the_two_modes(motor):
     ]:
         with pytest.raises(ValueError, match=message):
             pidtune(motor, "PIDF", **options)
+
+
+def test_least_load_error_at_a_crossover(motor):
+    simple = pidtune(motor, "PIDF", 50.0, T=0.005)
+    C = pidtune(motor, "PIDF", 50.0, T=0.005, Ms=1.4)
+    assert (C.wc, C.Ms_limit, C.target_margin, C.placement, C.phase_needed, C.T) == (50.0, 1.4, None, "least-error", None, 0.005)
+    assert max(C.Ms, C.Mt) < 1.402 and C.iae < 0.3 * simple.iae
+    program = check_loop(C, Program(motor, 0.005).plant(50.0), 50.0)
+    assert max(program.Ms, program.Mt) == pytest.approx(1.4, abs=0.003)
+    assert C.references[0].short == "Karimi et al. (2007)"
+    # With a margin: the limit on the peaks is 2 unless it is given, and the margin 60 degrees.
+    D = pidtune(motor, "PIDF", 50.0, placement="least-error")
+    assert (D.Ms_limit, D.target_margin) == (2.0, 60.0) and D.phase_margin == pytest.approx(60, abs=0.01)
+    E = pidtune(motor, "PIDF", 50.0, pm=55, placement="least-error", Ms=1.4)
+    assert (E.Ms_limit, E.target_margin) == (1.4, 55.0) and E.phase_margin > 54.99
+    assert pidtune(motor, "PIDF", 50.0, Ms=1.4, placement="least-error") == pidtune(motor, "PIDF", 50.0, Ms=1.4)
+
+
+def test_report_of_the_least_load_error_at_a_crossover(motor):
+    text = pidtune(motor, "PIDF", 50.0, Ms=1.4).report()
+    assert text.startswith("Asked for a PIDF with a crossover at 50 rad/s and peaks of S and T of at most 1.4, got a PIDF.\nLoad error (IAE) ")
+    assert "Method: least IAE at the given crossover with the Nyquist curve outside the Ms and Mt circles, filter pole at 3 wc\n" in text
+    assert text.endswith("Sources: Karimi et al. (2007), section 3; Garpinger & Hägglund (2008)")
+    text = pidtune(motor, "PIDF", 50.0, 60, Ms=1.4).report()
+    assert "with a crossover at 50 rad/s, peaks of S and T of at most 1.4 and a phase margin of at least 60°, got" in text
+    assert "outside the Ms and Mt circles and a phase margin of at least 60°, filter pole" in text
+
+
+def test_note_when_the_limit_costs_much():
+    L = PLANTS["lag4"][0]
+    C = pidtune(L, "PIDF", 0.4, pm=60, Ms=1.7)
+    simple = pidtune(L, "PIDF", 0.4)
+    assert simple.iae < 0.3 * C.iae and max(simple.Ms, simple.Mt) > 1.7
+    assert any(f"without Ms it is {simple.iae:.4g}, with a peak of {simple.Ms:.2f}" in note for note in C.notes)
+    assert not any("costs much" in note for note in pidtune(L, "PIDF", 0.4, pm=60, Ms=2).notes)
+
+
+def test_no_design_at_a_crossover(motor):
+    L = PLANTS["lag4"][0]
+    for plant, kind, options, message in [
+        (motor, "PIDF", {"wc": 80, "T": 0.005, "Ms": 1.4}, "lowest peak found there is 1.50, so try Ms=1.53 or more, another wc, or give only Ms"),
+        (motor, "PIDF", {"wc": 50, "T": 0.005, "Ms": 1.4, "pm": 70}, "Without pm the margin is 60.2°, so try pm=60 or less, or another wc"),
+        (motor, "PIDF", {"wc": 300, "T": 0.005, "Ms": 1.4}, "and the highest limit allowed is 2. Try another wc"),
+        (motor, "PIDF", {"wc": 1000, "T": 0.005, "Ms": 1.4}, "T = 0.005 s is too long for this crossover"),
+        (motor, "PI", {"wc": 50, "Ms": 1.4}, "Ask for a PIDF, or try another wc"),
+        (-motor, "PIDF", {"wc": 50, "Ms": 1.4}, "tune -L and negate the gains"),
+        (L, "PI", {"wc": 1.5, "Ms": 1.4}, "A PIDF can, so ask for that"),
+        (L, "PI", {"wc": 0.3, "Ms": 1.4}, "so try Ms=1.63 or more"),
+    ]:
+        with pytest.raises(ValueError, match="with its crossover at .*" + message):
+            quiet(plant, kind, **options)
+    # What the messages suggest works.
+    quiet(motor, "PIDF", 80, T=0.005, Ms=1.53)
+    quiet(motor, "PIDF", 50, 60, T=0.005, Ms=1.4)
+    quiet(L, "PI", 0.3, Ms=1.63)
+    # Without a delay the search for the crossover has no answer, so it isn't suggested.
+    with pytest.raises(ValueError) as info:
+        pidtune(motor, "PIDF", 50, 80, Ms=1.4)
+    assert "give only Ms" not in str(info.value)
+
+
+def test_simpler_type_at_a_crossover():
+    L = ct.tf([1, 2], [1, 1])
+    with pytest.warns(UserWarning, match="found no PID with less load error at this crossover than a PI, so this is a PI"):
+        C = pidtune(L, "PID", 1.0, Ms=2)
+    assert C.kind == "pi" and C.requested == "pid"
+
+
+def test_state_space_plant_at_a_crossover(motor):
+    C, D = (pidtune(plant, "PIDF", 50, 55, Ms=1.4, T=0.005) for plant in (motor, ct.ss(motor)))
+    assert (D.Kp, D.Ki, D.Kd) == pytest.approx((C.Kp, C.Ki, C.Kd), rel=1e-3)
 
 
 def test_motor_needs_its_delay(motor):

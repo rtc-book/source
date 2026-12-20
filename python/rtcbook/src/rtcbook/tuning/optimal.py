@@ -459,14 +459,17 @@ class _Search:
     both the filter, ``Tf = 1/(filter_ratio wc)``, and the gain, ``|K ... P| = 1``
     at ``wc``. Then the allowed ranges are ranges of ``wc``. Below, ``x`` is
     either ``K`` or ``wc``.
+
+    ``also`` has other frequencies that matter, besides the plant's corners.
     """
 
-    def __init__(self, num, den, Ms, filter_ratio=None, extra=(), Mn=np.inf, random=None, program=None, filter="derivative"):
+    def __init__(self, num, den, Ms, filter_ratio=None, extra=(), Mn=np.inf, random=None, program=None, filter="derivative",
+                 also=()):
         self.num, self.den, self.Ms, self.ratio, self.Mn = num, den, Ms, filter_ratio, Mn
         self.random, self.program, self.filter = random, program, filter
         self.free = Mn < np.inf or random is not None  # whether the filter is a time to search over
         zeros, poles = np.roots(num), np.roots(den)
-        corners = _sizes(np.concatenate([zeros, poles]))
+        corners = np.concatenate([_sizes(np.concatenate([zeros, poles])), also])
         # Resonances and notches, as (frequency, width). A light resonance can
         # force the crossover down by as much as its width, so that counts as a
         # corner too.
@@ -539,8 +542,8 @@ class _Search:
             if self.random:
                 found = self._quiet(found, c, shape)
             return [(low, high) for low, high in found if low == 0 or self._runs(high, shape)] if self.program else found
-        x = self.crossovers
-        worth = 1 / (self._gain(x, shape) * shape[1]) < bound
+        x = self._points(shape)
+        worth = 1 / self._integral(x, shape) < bound
         if not np.any(worth):
             return []
         peak = np.full(len(x), np.inf)
@@ -585,13 +588,21 @@ class _Search:
             found.append((float(low), float(np.exp(x))))
         return found
 
+    def _points(self, shape) -> np.ndarray:
+        """The crossovers to scan."""
+        return self.crossovers
+
+    def _integral(self, wc, shape):
+        """The integral gain for a crossover at ``wc``."""
+        return self._gain(wc, shape) * shape[1]
+
     def _runs(self, x, shape) -> bool:
         """Whether the program is stable, if there is one. In a range of gains
         that starts at zero it is if the continuous loop is."""
         if not self.program:
             return True
-        K, Tf = self._controller(x, shape)
-        top, bottom = polynomials(*(K * g for g in shape[:3]), Tf, self.filter)
+        gains, Tf = self._gains(x, shape)
+        top, bottom = polynomials(*gains, Tf, self.filter)
         num, den = self.program.plant
         closed = np.trim_zeros(np.polyadd(np.polymul(num, top), np.polymul(den, bottom)), "f")
         return bool(np.all(np.roots(closed).real < 0))
@@ -661,12 +672,18 @@ class _Search:
     def _dip(self, low, high, shape) -> float | None:
         """The highest allowed crossover in a dip of the peak, or ``None`` if
         the dip stays above the limit."""
+        inside = self._inside(low, high, shape)
+        return inside and self._top(*inside[1:], shape)
+
+    def _inside(self, low, high, shape) -> tuple[float, float, float] | None:
+        """An allowed crossover in a dip of the peak, between two that aren't
+        allowed, or ``None``."""
         for step in range(4):
             x = np.geomspace(low, high, 12)
             peak = self._peak(x, shape)
             i = int(np.argmin(peak))
             if peak[i] <= 1:
-                return self._top(x[i], x[-1], shape)
+                return x[0], x[i], x[-1]
             if peak[i] > 1 + 4 * 0.5**step:
                 return None
             low, high = x[max(i - 1, 0)], x[min(i + 1, 11)]
@@ -717,18 +734,19 @@ class _Search:
     # The best design
 
     def error(self, x, shape) -> float:
-        K, Tf = self._controller(x, shape)
-        return _error(self.num, self.den, tuple(K * g for g in shape[:3]), Tf, self.filter)
+        return _error(self.num, self.den, *self._gains(x, shape), self.filter)
 
-    def _controller(self, x, shape) -> tuple[float, float]:
-        return (x, shape[3]) if self.ratio is None else (float(self._gain(x, shape)), float(self._filter(x, shape)))
+    def _gains(self, x, shape) -> tuple[tuple[float, float, float], float]:
+        """The controller's gains and its ``Tf``."""
+        K, Tf = (x, shape[3]) if self.ratio is None else (float(self._gain(x, shape)), float(self._filter(x, shape)))
+        return tuple(K * g for g in shape[:3]), Tf
 
     def best(self, shape, bound=np.inf) -> tuple[float, float]:
         """The least load error for a shape, and its ``x``. Designs that can't
         be better than ``bound`` are skipped: no load error is below ``1/Ki``."""
         least, at = np.inf, np.nan
         for low, high in self.ranges(shape, bound):
-            if 1 / (self._controller(high, shape)[0] * shape[1]) >= min(bound, least):
+            if 1 / self._gains(high, shape)[0][1] >= min(bound, least):
                 continue
             error, x = self.error(high, shape), high
             # Usually the best is at the top. If backing off helps, look inside.
@@ -910,16 +928,15 @@ class _Search:
                 return float(np.exp(min(noise(x)[0] for x in np.linspace(np.log(K), np.log(max(K, min(high, 30 * low))), 12))))
         return np.inf
 
-    def _least_peak(self, shape, coarse=False) -> float:
+    def _least_peak(self, shape, bound=np.inf, coarse=False) -> float:
         """The least peak over ``Ms`` for this shape with a stable loop."""
-        x = self.crossovers
+        x = self._points(shape)
         peak = self._peak(x, shape, coarse=True)
         padded = np.concatenate([[np.inf], peak, [np.inf]])
         dips = np.flatnonzero((peak < np.inf) & (peak <= padded[:-2]) & (peak <= padded[2:]))
         for i in dips[np.argsort(peak[dips])]:
-            K, Tf = float(self._gain(x[i], shape)), float(self._filter(x[i], shape))
-            stable = np.isfinite(_error(self.num, self.den, tuple(K * g for g in shape[:3]), Tf, self.filter))
-            if stable and self._runs(K if self.ratio is None else x[i], shape):
+            at = float(self._gain(x[i], shape)) if self.ratio is None else x[i]
+            if np.isfinite(self.error(at, shape)) and self._runs(at, shape):
                 if coarse:
                     return float(peak[i])
                 low, high = x[max(i - 1, 0)], x[min(i + 1, len(x) - 1)]
@@ -958,8 +975,7 @@ class _Search:
         error, x = self.best(shape)
         if not np.isfinite(error):
             return None
-        K, Tf = self._controller(x, shape)
-        return _Found(error, kind, tuple(K * g for g in shape[:3]), Tf)
+        return _Found(error, kind, *self._gains(x, shape))
 
 
 def _gain_at_infinity(shape) -> float:

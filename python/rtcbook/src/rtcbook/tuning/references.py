@@ -60,6 +60,10 @@ REFERENCES: dict[str, Reference] = {
         "Åström, K. J. & Panagopoulos, H. & Hägglund, T.", 1998,
         "Design of PI controllers based on non-convex optimization",
         "Automatica 34(5), 585-601", "https://doi.org/10.1016/S0005-1098(98)00011-9"),
+    "karimi2007": Reference(
+        "Karimi, A. & Kunze, M. & Longchamp, R.", 2007,
+        "Robust controller design by linear programming with application to a double-axis positioning system",
+        "Control Engineering Practice 15(2), 197-208", "https://doi.org/10.1016/j.conengprac.2006.06.002"),
     # The limit on the measurement noise
     "sekara2012": Reference(
         "Šekara, T. B. & Mataušek, M. R.", 2012,

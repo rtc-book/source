@@ -24,11 +24,14 @@ class TunedPID(PID):
         The crossover asked for, in rad/s. If none was, the highest one that
         resulted.
     target_margin : float or None
-        The phase margin asked for, in degrees.
+        The phase margin asked for, in degrees. With the placement
+        ``"least-error"`` it is a minimum.
     placement : str or None
-        The placement asked for. Only a PID or PIDF uses it.
+        The placement, if a crossover was asked for. The equations for a PI
+        don't use it.
     phase_needed : float or None
-        The phase in degrees that the controller must add at ``wc``.
+        The phase in degrees that the controller must add at ``wc``, if the
+        gains come from equations.
     check : LoopCheck
         The analysis of the loop: crossovers, gain limits, Ms and Mt.
     method, citation : str
@@ -41,9 +44,8 @@ class TunedPID(PID):
         The load error: the integrated absolute error after a unit step at
         the input of ``L``. Less is better.
     Ms_limit : float or None
-        The limit on the peaks of S and T, if the design has no given
-        crossover. Then ``target_margin``, ``placement`` and
-        ``phase_needed`` are ``None``; otherwise this is.
+        The limit on the peaks of S and T, if the design has the least load
+        error within one.
     Mn_limit : float or None
         The limit on ``Mn``, the controller's gain at high frequency, if one
         was asked for.
@@ -135,7 +137,9 @@ class TunedPID(PID):
                 ("an Mn of at most {:g}", self.Mn_limit), ("random noise of at most {:g} times the measurement's", self.noise_limit),
                 ("an H2 norm of C S of at most {:g}", self.H2_limit)) if limit is not None)
             where = " with the filter on the measurement" if self.filter == "measurement" else ""
-            lines = [f"Asked for {_a(self.requested)} with peaks of S and T of at most {self.Ms_limit:g}{noise}, "
+            at = f"a crossover at {self.wc:.4g} rad/s{',' if self.target_margin else ' and'} " if self.placement else ""
+            margin = f" and a phase margin of at least {self.target_margin:g}°" if self.target_margin else ""
+            lines = [f"Asked for {_a(self.requested)} with {at}peaks of S and T of at most {self.Ms_limit:g}{margin}{noise}, "
                      f"got {_a(self.kind)}{where}.",
                      f"Load error (IAE) {self.iae:.4g}, c{achieved}"]
         else:

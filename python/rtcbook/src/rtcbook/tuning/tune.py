@@ -10,7 +10,8 @@ from math import atan, degrees
 import control as ct
 import numpy as np
 
-from .controllers import PID
+from .controllers import PID, polynomials
+from .crossover import least_error_at, least_peak_at
 from .designs import equal_zeros, fixed_ratios, integrator, phase_needed, pi
 from .margins import LoopCheck, as_tf, cancelled_pole, check_loop, vanishes
 from .noise import Program, h2_norm, hold_delay, noise_ratio
@@ -20,13 +21,14 @@ from .result import TunedPID, _a
 
 __all__ = ["pidtune"]
 
-_PLACEMENTS = ("equal-zeros", "fixed-ratios")
+_PLACEMENTS = ("equal-zeros", "fixed-ratios", "least-error")
 _FILTERS = ("derivative", "measurement")
 _MAX_PEAK = 2.0  # Garpinger (2015), pp. 33 and 64: reasonable values of Ms and Mt are 1.2 to 2.0
 _DEFAULT_PEAK = 1.4  # Garpinger (2015) uses it as the standard limit
 _MAX_LEAD = 50.0  # degrees; Åström (2002), chapter 6
 _MARGIN_TOLERANCE = 1e-6  # degrees
 _PEAK_TOLERANCE = 1.005
+_MUCH = 0.7  # a note says so if the design without a limit on the peaks has less than this much of the load error
 _PROGRAM_TOLERANCE = 1.05  # for a given crossover, a note says so if the program's peaks are higher than this, over the design's
 _FILTER_RATIO = 3.0  # the filter pole over the crossover
 _DELAY = "such as the delay of its sampling. Give the sample period T to include that"
@@ -149,20 +151,22 @@ def pidtune(L, kind, wc=None, pm=None, *, T=None, Ms=None, Mn=None, noise=None, 
             placement=None, integral_ratio=None, filter_ratio=None):
     """Design a PI, PID or PIDF controller by published methods.
 
-    There are two ways to say what you want:
+    There are three ways to say what you want:
 
     - **With a crossover ``wc``**, the loop ``C L`` crosses 0 dB at ``wc`` with
-      the phase margin ``pm``.
-    - **Without one**, the controller has the least load error that a robust
-      loop allows: the least integrated absolute error (IAE) after a unit step
-      at the input of ``L``, with the peaks of the sensitivity functions S and
-      T at most ``Ms``. You can also limit how much measurement noise reaches
-      the controller's output, with ``Mn`` or ``noise``.
+      the phase margin ``pm``. The gains come from equations.
+    - **With ``wc`` and a limit ``Ms``**, the controller has the least load
+      error of those that cross over at ``wc``: the least integrated absolute
+      error (IAE) after a unit step at the input of ``L``. The peaks of the
+      sensitivity functions S and T are at most ``Ms``. If you also give
+      ``pm``, the phase margin is at least that.
+    - **Without ``wc``**, the search finds the best crossover too. You can also
+      limit how much measurement noise reaches the controller's output, with
+      ``Mn`` or ``noise``.
 
     If the type asked for can't do that, or does it no better than a simpler
     one, the simpler one is returned, with a warning. If none can, the error
-    says why. The calls are like those of MATLAB's ``pidtune``; the methods
-    are not.
+    says why.
 
     Parameters
     ----------
@@ -177,19 +181,23 @@ def pidtune(L, kind, wc=None, pm=None, *, T=None, Ms=None, Mn=None, noise=None, 
     wc : float, optional
         The gain crossover frequency, in rad/s.
     pm : float, optional
-        Only with ``wc``: the phase margin, in degrees. The default is 60.
+        Only with ``wc``: the phase margin, in degrees. The default is 60,
+        unless you give ``Ms``. With ``Ms`` or ``placement="least-error"`` it is
+        a minimum.
     T : float, optional
         The sample period in seconds, if a program will run the controller. It
         adds half a sample of delay to ``L``, because the output is held for a
         sample. The design is also analyzed as a program, converted with
-        Tustin's method. Without ``wc``, the program's peaks of S and T are at
-        most ``Ms`` too. With ``wc``, you are told if the program is less robust
+        Tustin's method. With a limit ``Ms``, the program's peaks of S and T are
+        at most ``Ms`` too. Otherwise you are told if the program is less robust
         than the design. The report gives the program's random noise. Not for a
         PID, which can't run as a program without a filter.
     Ms : float, optional
-        Only without ``wc``: the limit on the peaks of S and T, above 1 and at
-        most 2. The default is 1.4. A higher limit gives a faster loop that is
-        less robust.
+        The limit on the peaks of S and T, above 1 and at most 2. A higher
+        limit gives less load error and a loop that is less robust. Peaks of at
+        most 1.4 guarantee a phase margin of 42°, and 2 one of 29°. Without
+        ``wc`` the default is 1.4. With ``wc``, giving ``Ms`` asks for the least
+        load error.
     Mn : float, optional
         Only without ``wc``, and not for a PID, which has no filter: the limit
         on the controller's gain at high frequency, ``Kp + Kd/Tf``. That is how
@@ -213,12 +221,13 @@ def pidtune(L, kind, wc=None, pm=None, *, T=None, Ms=None, Mn=None, noise=None, 
         ``(Kp + Ki/s + Kd s)/(Tf^2 s^2/2 + Tf s + 1)``. It is better against
         random noise if the sample rate is more than about 40 times the
         crossover frequency. It needs a limit, ``noise`` or ``H2``.
-    placement : {"equal-zeros", "fixed-ratios"}, optional
+    placement : {"equal-zeros", "fixed-ratios", "least-error"}, optional
         Only with ``wc``: how a PID or PIDF uses the one parameter that the
         crossover and the margin leave free. ``"equal-zeros"``, the default, is
         Ti = 4 Td (Åström & Hägglund (1984); Ziegler & Nichols (1942)).
         ``"fixed-ratios"`` puts the integral zero at ``wc/integral_ratio``, the
-        rule of rtcbook 0.2.0.
+        rule of rtcbook 0.2.0. ``"least-error"`` is the search that ``Ms`` asks
+        for. With it, you can give ``pm`` without ``Ms``, which is 2 then.
     integral_ratio : float, optional
         Only for ``"fixed-ratios"``, where the default is 10.
     filter_ratio : float, optional
@@ -250,13 +259,19 @@ def pidtune(L, kind, wc=None, pm=None, *, T=None, Ms=None, Mn=None, noise=None, 
 
     Notes
     -----
-    With ``wc``, the controller must add the phase
+    With ``wc`` alone, the controller must add the phase
     ``theta = pm - 180° - angle(L(j wc))`` there. That number decides which
     types are possible: an integrator lags by 90°, a PI by 0 to 90°, and a lead
     needs derivative action. See :mod:`rtcbook.tuning.designs` for the
     equations. Every design is then checked over all frequencies. The closed
     loop must be stable, no crossover may have a smaller margin than ``pm``,
     and the loop gain must end below 1.
+
+    With ``wc`` and ``Ms``, the method is a search over the integral and
+    derivative gains. The crossover gives the proportional gain. The loop gain
+    stays below 1 above ``wc``, and is at least 3 dB down from ``2 wc`` up. The
+    problem is like those of Karimi et al. (2007). See
+    :mod:`rtcbook.tuning.crossover`. A PIDF takes about a second.
 
     Without ``wc``, the method is that of Garpinger & Hägglund (2008), a search
     over the integral and derivative times. See :mod:`rtcbook.tuning.optimal`.
@@ -301,6 +316,9 @@ def pidtune(L, kind, wc=None, pm=None, *, T=None, Ms=None, Mn=None, noise=None, 
     .. [9] Romero Segovia, V., Hägglund, T. & Åström, K. J. (2014). Design of
        measurement noise filters for PID control. IFAC Proceedings Volumes
        47(3), 8359-8364.
+    .. [10] Karimi, A., Kunze, M. & Longchamp, R. (2007). Robust controller
+       design by linear programming with application to a double-axis
+       positioning system. Control Engineering Practice 15(2), 197-208.
 
     Examples
     --------
@@ -312,6 +330,16 @@ def pidtune(L, kind, wc=None, pm=None, *, T=None, Ms=None, Mn=None, noise=None, 
     PI: Kp = 0.71165, Ki = 0.285416
     >>> print(f"{C.phase_margin:.1f} {C.Ms:.2f} {C.iae:.2f}")
     60.0 1.68 3.60
+
+    The equations, and the least load error at the same crossover with a margin
+    of at least 60°:
+
+    >>> C = rtcbook.pidtune(L, "PID", 0.5)
+    >>> print(f"{C.phase_margin:.1f} {C.Ms:.2f} {C.iae:.2f}")
+    60.0 1.57 2.07
+    >>> C = rtcbook.pidtune(L, "PID", 0.5, pm=60, Ms=1.6)
+    >>> print(f"{C.phase_margin:.1f} {C.Ms:.2f} {C.iae:.2f}")
+    67.6 1.54 1.88
 
     Without a crossover:
 
@@ -361,27 +389,35 @@ def pidtune(L, kind, wc=None, pm=None, *, T=None, Ms=None, Mn=None, noise=None, 
         for name, value in (("pm", pm), ("placement", placement), ("integral_ratio", integral_ratio)):
             if value is not None:
                 raise ValueError(f"{name} applies only to a design for a given crossover; give wc too, or use Ms")
-        Ms = _DEFAULT_PEAK if Ms is None else float(Ms)
-        if not 1 < Ms <= _MAX_PEAK:
-            raise ValueError(f"Ms must be above 1 and at most {_MAX_PEAK:g}")
+        Ms = _limit(_DEFAULT_PEAK if Ms is None else Ms)
         design, alerts = _least_load_error(L, kind, Ms, float(filter_ratio), T, Mn, noise, H2, filter or "derivative")
     else:
-        if Ms is not None:
-            raise ValueError("Ms applies only without wc; for a given crossover, choose the phase margin pm")
-        pm = 60.0 if pm is None else pm
-        if not (np.isfinite(wc) and wc > 0) or not 0 < pm < 90:
+        placement = placement or ("equal-zeros" if Ms is None else "least-error")
+        if Ms is not None and placement != "least-error":
+            raise ValueError(f"Ms with wc asks for the least load error, so it doesn't go with placement={placement!r}")
+        pm = 60.0 if pm is None and Ms is None else pm
+        if not (np.isfinite(wc) and wc > 0) or not (pm is None or 0 < pm < 90):
             raise ValueError("need a finite wc > 0 and 0 < pm < 90 degrees")
-        placement = placement or "equal-zeros"
         if integral_ratio is not None and placement != "fixed-ratios":
             raise ValueError("integral_ratio applies only to placement='fixed-ratios'")
         integral_ratio = 10.0 if integral_ratio is None else integral_ratio
         if not (np.isfinite(integral_ratio) and integral_ratio > 0):
             raise ValueError("integral_ratio must be a finite number > 0")
-        design, alerts = _at_crossover(L, kind, float(wc), float(pm), placement, float(integral_ratio),
-                                       float(filter_ratio), T)
+        if placement == "least-error":
+            design, alerts = _least_load_error_at(L, kind, float(wc), pm and float(pm), _limit(_MAX_PEAK if Ms is None else Ms),
+                                                  float(filter_ratio), T)
+        else:
+            design, alerts = _at_crossover(L, kind, float(wc), float(pm), placement, float(integral_ratio),
+                                           float(filter_ratio), T)
     for alert in alerts:
         warnings.warn(f"pidtune: {alert}", UserWarning, stacklevel=2)
     return design
+
+
+def _limit(Ms) -> float:
+    if not 1 < Ms <= _MAX_PEAK:
+        raise ValueError(f"Ms must be above 1 and at most {_MAX_PEAK:g}")
+    return float(Ms)
 
 
 def _positive(name, value) -> float | None:
@@ -438,6 +474,20 @@ def _plant(L, wc: float) -> ct.TransferFunction:
     return plant
 
 
+def _plant_at(L, wc, T) -> ct.TransferFunction:
+    """``L`` for a design with a crossover at ``wc``, with the delay of a
+    program's sampling."""
+    plant = _plant(L * hold_delay(T) if T else L, wc)
+    if any(vanishes(c, 1j * wc) for c in _polynomials(plant)):
+        raise ValueError(f"L has a pole or a zero at j{wc:g}; choose another wc")
+    return plant
+
+
+def _lead_note(lead) -> str:
+    return (f"{REFERENCES['astrom2002'].short} gives about {_MAX_LEAD:g}° as the most lead to expect from "
+            f"derivative action, and this needs {lead:.1f}°; watch the measurement noise")
+
+
 def _less_robust(C, program, wc, check) -> tuple[str | None, bool]:
     """What to say if a design for a given crossover is less robust as a
     program, and whether that is worth a warning."""
@@ -459,10 +509,7 @@ def _round_up(x: float) -> str:
 
 def _at_crossover(L, kind, wc, pm, placement, integral_ratio, filter_ratio, T) -> tuple[TunedPID, list[str]]:
     """The design for a given crossover and margin, with its warnings."""
-    plant = _plant(L * hold_delay(T) if T else L, wc)
-    if any(vanishes(c, 1j * wc) for c in _polynomials(plant)):
-        raise ValueError(f"L has a pole or a zero at j{wc:g}; choose another wc")
-
+    plant = _plant_at(L, wc, T)
     methods = _methods(kind, placement, integral_ratio, filter_ratio)
     theta, problems, found = _search(plant, methods, wc, pm)
     if found is None:
@@ -481,8 +528,7 @@ def _at_crossover(L, kind, wc, pm, placement, integral_ratio, filter_ratio, T) -
     elif check.Mt > _MAX_PEAK:
         notes.append(f"Mt is {check.Mt:.2f}; {reasonable}")
     if theta > _MAX_LEAD:
-        notes.append(f"{REFERENCES['astrom2002'].short} gives about {_MAX_LEAD:g}° as the most lead to expect from "
-                     f"derivative action, and this needs {theta:.1f}°; watch the measurement noise")
+        notes.append(_lead_note(theta))
     if method.kind in ("pid", "pidf"):
         simpler = _search(plant, methods[1:], wc, pm)[2]
         if simpler is not None and simpler[0].kind == "pi":
@@ -500,6 +546,86 @@ def _at_crossover(L, kind, wc, pm, placement, integral_ratio, filter_ratio, T) -
         check=check, method=method.text, citation=method.citation,
         references=tuple(REFERENCES[key] for key in method.keys), notes=tuple(alerts + notes),
         iae=load_error(C, plant), T=T, noise=noise, H2=h2_norm(C, plant, wc)), alerts
+
+
+def _least_load_error_at(L, kind, wc, pm, Ms, filter_ratio, T) -> tuple[TunedPID, list[str]]:
+    """The design with the least load error at a given crossover, with its
+    warnings."""
+    plant = _plant_at(L, wc, T)
+    program = Program(L, T) if T else None
+    C = least_error_at(plant, kind, wc, Ms, pm, filter_ratio, program)
+    if C is None:
+        raise ValueError(_nothing_at(L, plant, program, kind, wc, pm, Ms, filter_ratio))
+    check = check_loop(C, plant, wc)
+    loops = (check, check_loop(C, program.plant(wc), wc)) if T else (check,)
+    highest = max((w for w, _ in check.crossovers), default=np.inf)
+    if (any(not loop.stable or max(loop.Ms, loop.Mt) > _PEAK_TOLERANCE * Ms for loop in loops)
+            or abs(check.phase_margin) < (pm or 0) - 0.01 or abs(highest / wc - 1) > 1e-6):
+        raise ValueError(f"the search failed: the design it found has peaks of {max(loop.Ms for loop in loops):.3g} (S) and "
+                         f"{max(loop.Mt for loop in loops):.3g} (T), a phase margin of {check.phase_margin:.1f}° and its highest "
+                         f"crossover at {highest:.4g} rad/s. A design may still exist. Try another wc or Ms.")
+    alerts, notes = [], []
+    if C.kind != kind:
+        alerts.append(f"found no {kind.upper()} with less load error at this crossover than {_a(C.kind)}, so this is {_a(C.kind)}")
+    lead = float(np.angle(_response(C, wc), deg=True))
+    if lead > _MAX_LEAD:
+        notes.append(_lead_note(lead))
+    error = load_error(C, plant)
+    simple = _search(plant, _methods(kind, "equal-zeros", 1.0, filter_ratio)[:1], wc, pm or 60.0)[2]
+    if simple and load_error(simple[1], plant) < _MUCH * error:
+        notes.append(f"the limit on the peaks costs much load error here: without Ms it is {load_error(simple[1], plant):.4g}, "
+                     f"with a peak of {max(simple[2].Ms, simple[2].Mt):.2f}")
+    method = "least IAE at the given crossover with the Nyquist curve outside the Ms and Mt circles"
+    method += f" and a phase margin of at least {pm:g}°" if pm else ""
+    method += f", filter pole at {filter_ratio:g} wc" if C.kind == "pidf" else ""
+    cite = REFERENCES["karimi2007"], REFERENCES["garpinger2008"]
+    return TunedPID(
+        C.Kp, C.Ki, C.Kd, C.Tf, C.kind, requested=kind, wc=wc, target_margin=pm, placement="least-error", phase_needed=None,
+        check=check, method=method, citation=f"{cite[0].short}, section 3; {cite[1].short}", references=cite,
+        notes=tuple(alerts + notes), iae=error, Ms_limit=Ms, T=T,
+        noise=noise_ratio(C, program, wc) if T else None, H2=h2_norm(C, plant, wc)), alerts
+
+
+def _response(C: PID, w):
+    """The controller's frequency response."""
+    top, bottom = polynomials(C.Kp, C.Ki, C.Kd, C.Tf, C.filter)
+    return np.polyval(top, 1j * w) / np.polyval(bottom, 1j * w)
+
+
+def _nothing_at(L, plant, program, kind, wc, pm, Ms, filter_ratio) -> str:
+    """The message for when no design with the crossover ``wc`` meets the
+    limits. ``plant`` includes the delay of the ``program``, and ``L`` doesn't."""
+    def lowest_peak(plant, kind=kind, program=None):
+        return least_peak_at(plant, kind, wc, filter_ratio, program)
+
+    message = f"found no {kind.upper()} controller with its crossover at {wc:g} rad/s that "
+    # Without wc, there is a best design only if the plant limits the gain.
+    other = "another wc"
+    if limits_gain(plant, kind, Ms, filter_ratio):
+        other += ", or give only Ms and let the search find the crossover"
+    lowest = lowest_peak(plant, program=program)
+    if not np.isfinite(lowest):
+        message += "makes the closed loop stable. "
+        if np.isfinite(lowest_peak(-plant)):
+            return message + _NEGATE
+        if kind == "pi" and np.isfinite(lowest_peak(plant, "pidf", program)):
+            return message + "A PIDF can, so ask for that."
+        if program and np.isfinite(lowest_peak(_plant_at(L, wc, None))):
+            return message + f"T = {program.T:g} s is too long for this crossover. Try a shorter one, or {other}."
+        return message + f"Try {other}."
+    if lowest <= Ms:
+        C = pm and least_error_at(plant, kind, wc, Ms, None, filter_ratio, program)
+        if C:
+            margin = abs(check_loop(C, plant, wc).phase_margin)
+            return (f"{message}has a phase margin of at least {pm:g}° and keeps the peaks of S and T at or below {Ms:g}. "
+                    f"Without pm the margin is {margin:.1f}°, so try pm={np.floor(margin):g} or less, or {other}.")
+    message += f"keeps the peaks of S and T at or below {Ms:g}. The lowest peak found there is {lowest:.2f}"
+    needed = np.ceil(102 * lowest) / 100
+    if needed <= _MAX_PEAK:
+        return f"{message}, so try Ms={needed:g} or more, {other}."
+    if kind == "pi" and lowest_peak(plant, "pidf", program) < _MAX_PEAK:
+        return f"{message}, and the highest limit allowed is {_MAX_PEAK:g}. Ask for a PIDF, or try {other}."
+    return f"{message}, and the highest limit allowed is {_MAX_PEAK:g}. Try {other}."
 
 
 def _least_load_error(L, kind, Ms, filter_ratio, T, Mn, noise, H2, filter) -> tuple[TunedPID, list[str]]:
