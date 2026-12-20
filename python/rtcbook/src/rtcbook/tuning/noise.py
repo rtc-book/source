@@ -72,8 +72,11 @@ class Program:
         with np.errstate(all="ignore"):  # some versions of numpy warn about products that are fine
             less_one = A @ integral  # the sampled A, minus 1
             plus_one = less_one + 2 * np.eye(n)
-            X = np.linalg.solve(plus_one, integral @ B)
-            A = 2 * np.linalg.solve(plus_one, less_one)
+            try:
+                X = np.linalg.solve(plus_one, integral @ B)
+                A = 2 * np.linalg.solve(plus_one, less_one)
+            except np.linalg.LinAlgError:
+                raise ValueError(f"T = {T:g} s is far too long for L") from None
             self._model = A, 2 * X - A @ X, C, D - C @ X
 
     def plant(self, wc: float | None = None) -> ct.TransferFunction:

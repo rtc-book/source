@@ -50,7 +50,7 @@ Options:
 
 ## Comparing the search at a given crossover
 
-`given_crossover.py` does the same for `pidtune()` with `wc` and `Ms`: random plants, types, crossovers, limits and margins, some with a program. [The method note](../docs/pid-tuning.md#comparison-with-a-separate-search) shows the result.
+`given_crossover.py` does the same for `pidtune()` with `wc` and `Ms`: random plants, types, crossovers, limits and margins, some with a program. A third of the limits come from designs with two equal zeros, so they don't depend on the search. [The method note](../docs/pid-tuning.md#comparison-with-a-separate-search) shows the result.
 
 In `python/rtcbook`, run
 

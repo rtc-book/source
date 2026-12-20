@@ -438,6 +438,14 @@ def _sizes(roots: np.ndarray) -> np.ndarray:
     return size if len(size) else np.ones(1)
 
 
+def _resonances(roots: np.ndarray) -> list[tuple[float, float]]:
+    """The light resonances (or notches) among the poles (or zeros), as
+    (frequency, width). An undamped one is moved by a billionth, because the
+    response has no value at the pole itself."""
+    return [(float(x.imag * (1 + 1e-9 * (abs(x.real) < 1e-9 * abs(x)))), float(max(abs(x.real), 1e-4 * abs(x))))
+            for x in roots if x.imag > 0 and abs(x.real) < 0.2 * abs(x)]
+
+
 def _above(num, den, found: _Found, filter: str, limit: float) -> np.ndarray:
     """Frequencies where the peaks of S or T are above ``limit``."""
     controller = polynomials(*found.gains, found.Tf, filter)
@@ -473,8 +481,7 @@ class _Search:
         # Resonances and notches, as (frequency, width). A light resonance can
         # force the crossover down by as much as its width, so that counts as a
         # corner too.
-        light = [(p.imag, max(abs(p.real), 1e-4 * abs(p))) for p in poles if p.imag > 0 and abs(p.real) < 0.2 * abs(p)]
-        notches = [(z.imag, max(abs(z.real), 1e-4 * abs(z))) for z in zeros if z.imag > 0 and abs(z.real) < 0.2 * abs(z)]
+        light, notches = _resonances(poles), _resonances(zeros)
         self.slowest, self.fastest = min([*corners, *(width for _, width in light)]), np.max(corners)
         if Mn < np.inf:
             # A limit on the noise sets a crossover that can be far from the plant's corners. Here it is
@@ -500,7 +507,7 @@ class _Search:
         sharp = light + notches
         if program:  # Its resonances are at other frequencies.
             for c in program.plant:
-                sharp += [(x.imag, max(abs(x.real), 1e-4 * abs(x))) for x in np.roots(c) if x.imag > 0 and abs(x.real) < 0.2 * abs(x)]
+                sharp += _resonances(np.roots(c))
         # Above this Td/Ti the controller's zeros have 200 times less damping than the plant, and the
         # proportional part is negligible.
         self.most_ratio = 1e4 * max([1.0, *(center / width for center, width in light + notches)]) ** 2
@@ -939,12 +946,12 @@ class _Search:
             if np.isfinite(self.error(at, shape)) and self._runs(at, shape):
                 if coarse:
                     return float(peak[i])
-                low, high = x[max(i - 1, 0)], x[min(i + 1, len(x) - 1)]
+                low, best, high = x[max(i - 1, 0)], x[i], x[min(i + 1, len(x) - 1)]
                 for _ in range(3):
-                    y = np.geomspace(low, high, 10)
+                    y = np.union1d(np.geomspace(low, high, 10), [best])
                     fine = self._peak(y, shape)
                     k = int(np.argmin(fine))
-                    low, high = y[max(k - 1, 0)], y[min(k + 1, 9)]
+                    low, best, high = y[max(k - 1, 0)], y[k], y[min(k + 1, len(y) - 1)]
                 return float(fine[k])
         return np.inf
 

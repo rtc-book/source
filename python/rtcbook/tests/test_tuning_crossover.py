@@ -7,7 +7,7 @@ import pytest
 from plants import CASES, PLANTS
 
 from rtcbook.tuning import PID, check_loop, least_error, least_error_at, load_error, pidtune
-from rtcbook.tuning.crossover import least_peak_at
+from rtcbook.tuning.crossover import least_peak_at, most_margin_at
 from rtcbook.tuning.noise import Program, hold_delay
 from rtcbook.tuning.optimal import limits_gain
 
@@ -152,6 +152,63 @@ def test_limits_just_inside_what_is_possible(name, wc):
     C = least_error_at(P, "pidf", wc, Ms, pm)
     assert C is not None and keeps(C, P, wc, Ms, pm)
     assert least_error_at(P, "pidf", wc, 0.99 * Ms) is None
+
+
+@pytest.mark.parametrize("P, kind, wc, Ms, error", [
+    (1 / (S + 1) ** 3, "pid", 5.0, 2.0, 2.48),
+    (1 / (S + 1) ** 3, "pid", 6.8, 2.7, 0.127),
+    (1 / (S**2 * (0.1 * S + 1)), "pid", 6.0, 1.4, 0.578),
+    (1 / (S**2 * (0.1 * S + 1)), "pidf", 6.0, 2.0, 2.22),
+    # Here unstable loops with low peaks are next to the stable ones.
+    (1 / (S**2 * (0.1 * S + 1)), "pid", 7.638, 1.5, 0.417),
+    (1 / (S**2 * (0.1 * S + 1)), "pid", 9.574, 1.63, 0.273),
+    (1 / (S**2 * (0.1 * S + 1)), "pid", 12.0, 2.0, 0.0228),
+])
+def test_loops_that_need_nearly_all_the_lead_there_is(P, kind, wc, Ms, error):
+    # Only derivative gains in a range a few percent wide, or less, give it.
+    C = least_error_at(P, kind, wc, Ms)
+    assert keeps(C, P, wc, Ms)
+    assert load_error(C, P) == pytest.approx(error, rel=0.02)
+
+
+@pytest.mark.parametrize("P, wc, error", [
+    (ct.tf([1], [1, 0, 1]), 3.0, 0.2811),
+    (ct.ss(ct.tf([1], [1, 0, 1])), 3.0, 0.2811),
+    (ct.tf([1], [1, 0, 4]), 6.0, 0.0351),
+])
+def test_undamped_resonance(P, wc, error):
+    # The response has no value at the pole itself.
+    C = pidtune(P, "PIDF", wc, Ms=1.7)
+    assert C.stable and max(C.Ms, C.Mt) < 1.7025 and C.phase_margin > 41
+    assert C.iae == pytest.approx(error, rel=2e-3)
+    C = pidtune(P, "PIDF", wc, Ms=1.7, T=0.02)
+    assert C.stable and C.iae == pytest.approx(error, rel=0.1)
+
+
+def test_undamped_resonance_in_a_program_without_a_crossover():
+    C = pidtune(ct.tf([1], [1, 0, 4]), "PIDF", T=0.01)
+    assert C.stable and max(C.Ms, C.Mt) < 1.4035
+
+
+def test_crossover_where_the_loop_gain_rises():
+    # It rises at first above the crossover, so the real one is a hair above.
+    C = pidtune(1 / (S + 1) ** 4, "PIDF", 0.45, Ms=1.8, filter_ratio=1)
+    assert C.stable and max(C.Ms, C.Mt) < 1.8045
+
+
+def test_highest_margin():
+    highest = most_margin_at(MOTOR, "pidf", 50.0, 2.0)
+    assert least_error_at(MOTOR, "pidf", 50.0, 2.0, highest - 0.1)
+    assert least_error_at(MOTOR, "pidf", 50.0, 2.0, highest + 0.5) is None
+
+
+def test_lowest_limit_with_a_loop_gain_that_does_not_fall():
+    # A PID's loop gain with 1/(s + 1) ends at Kd, which counts as a peak of 1/(1 - Kd).
+    C = least_error_at(1 / (S + 1), "pid", 1.0, 1.4)
+    assert C.Kd <= (1 - 1 / 1.4) * (1 + 1e-6)
+    P = (S + 20) / (S - 1)
+    lowest = least_peak_at(P, "pidf", 11.5)
+    assert least_error_at(P, "pidf", 11.5, 1.01 * lowest) and not least_error_at(P, "pidf", 11.5, 0.99 * lowest)
 
 
 def test_every_crossover_keeps_the_margin():

@@ -1,5 +1,6 @@
 """pidtune as a whole: which type it returns, what it promises, what it says."""
 import doctest
+import re
 import warnings
 
 import control as ct
@@ -493,16 +494,16 @@ def test_note_when_the_limit_costs_much():
     C = pidtune(L, "PIDF", 0.4, pm=60, Ms=1.7)
     simple = pidtune(L, "PIDF", 0.4)
     assert simple.iae < 0.3 * C.iae and max(simple.Ms, simple.Mt) > 1.7
-    assert any(f"without Ms it is {simple.iae:.4g}, with a peak of {simple.Ms:.2f}" in note for note in C.notes)
+    assert any(f"with equal zeros it is {simple.iae:.4g}, and the highest peak {simple.Ms:.2f}" in note for note in C.notes)
     assert not any("costs much" in note for note in pidtune(L, "PIDF", 0.4, pm=60, Ms=2).notes)
 
 
 def test_no_design_at_a_crossover(motor):
     L = PLANTS["lag4"][0]
     for plant, kind, options, message in [
-        (motor, "PIDF", {"wc": 80, "T": 0.005, "Ms": 1.4}, "lowest peak found there is 1.50, so try Ms=1.53 or more, another wc, or give only Ms"),
-        (motor, "PIDF", {"wc": 50, "T": 0.005, "Ms": 1.4, "pm": 70}, "Without pm the margin is 60.2°, so try pm=60 or less, or another wc"),
-        (motor, "PIDF", {"wc": 300, "T": 0.005, "Ms": 1.4}, "and the highest limit allowed is 2. Try another wc"),
+        (motor, "PIDF", {"wc": 80, "T": 0.005, "Ms": 1.4}, "lowest limit that works there is 1.50, so try Ms=1.53 or more, another wc, or give only Ms"),
+        (motor, "PIDF", {"wc": 50, "T": 0.005, "Ms": 1.4, "pm": 70}, r"The highest margin found there is 65\.0°, so try pm=6[45] or less, another wc, or give only Ms"),
+        (motor, "PIDF", {"wc": 300, "T": 0.005, "Ms": 1.4}, "and the highest allowed is 2. Try another wc"),
         (motor, "PIDF", {"wc": 1000, "T": 0.005, "Ms": 1.4}, "T = 0.005 s is too long for this crossover"),
         (motor, "PI", {"wc": 50, "Ms": 1.4}, "Ask for a PIDF, or try another wc"),
         (-motor, "PIDF", {"wc": 50, "Ms": 1.4}, "tune -L and negate the gains"),
@@ -513,12 +514,42 @@ def test_no_design_at_a_crossover(motor):
             quiet(plant, kind, **options)
     # What the messages suggest works.
     quiet(motor, "PIDF", 80, T=0.005, Ms=1.53)
-    quiet(motor, "PIDF", 50, 60, T=0.005, Ms=1.4)
+    quiet(motor, "PIDF", 50, 64, T=0.005, Ms=1.4)
     quiet(L, "PI", 0.3, Ms=1.63)
     # Without a delay the search for the crossover has no answer, so it isn't suggested.
     with pytest.raises(ValueError) as info:
         pidtune(motor, "PIDF", 50, 80, Ms=1.4)
     assert "give only Ms" not in str(info.value)
+
+
+def test_errors_at_a_crossover_suggest_what_works(motor):
+    """Each error gives the real reason, and a number in it works."""
+    s = ct.tf("s")
+    light = 100 / ((s**2 + 0.2 * s + 100) * (s + 1))
+    ends_high = (s + 20) / (s - 1)  # its loop gain doesn't fall to zero
+    late = ct.tf(*ct.pade(0.2, 3)) / (s - 1)
+    for plant, kind, wc, options, number, then in [
+        (light, "PIDF", 1, {"Ms": 1.4}, r"so try Ms=(\S+) or more", lambda x: {"Ms": x}),
+        (ends_high, "PIDF", 11.5, {"Ms": 1.4}, r"so try Ms=(\S+) or more", lambda x: {"Ms": x}),
+        (ends_high, "PIDF", 11.5, {"Ms": 1.16}, r"so try Ms=(\S+) or more", lambda x: {"Ms": x}),
+        (1 / (s + 1), "PID", 1, {"Ms": 1.0001}, r"so try Ms=(\S+) or more", lambda x: {"Ms": x}),
+        (motor, "PIDF", 50, {"pm": 80, "placement": "least-error"}, r"margin found there is 72\.\d°, so try pm=(\S+) or less",
+         lambda x: {"pm": x, "placement": "least-error"}),
+        (PLANTS["dtl"][0], "PIDF", 0.5, {"pm": 60, "Ms": 1.77}, r"or less, Ms=(\S+) or more", lambda x: {"pm": 60, "Ms": x}),
+        (PLANTS["dtl"][0], "PIDF", 0.5, {"pm": 60, "Ms": 1.77}, r"so try pm=(\S+) or less", lambda x: {"pm": x, "Ms": 1.77}),
+        (late, "PI", 2, {"Ms": 1.6, "pm": 50}, r"so try a lower pm with Ms=(\S+) or more", lambda x: {"Ms": x}),
+    ]:
+        with pytest.raises(ValueError, match=number) as error:
+            pidtune(plant, kind, wc, **options)
+        assert quiet(plant, kind, wc, **then(float(re.search(number, str(error.value))[1]))).stable
+
+
+def test_crossover_that_cannot_be_the_highest():
+    s = ct.tf("s")
+    notch = (s**2 + 0.02 * s + 1) / (s * (s + 1) * (s**2 / 4 + 0.02 * s + 1))
+    assert quiet(notch, "PIDF", 0.3, 30).stable
+    with pytest.raises(ValueError, match="crossover at 0.3 rad/s that is the highest one and leaves the loop gain 3 dB down from 0.6 "):
+        pidtune(notch, "PIDF", 0.3, Ms=2)
 
 
 def test_simpler_type_at_a_crossover():

@@ -102,8 +102,9 @@ C = rtcbook.pidtune(GP, "PIDF", 50, T=0.005, Ms=1.4)  # load error 0.418, margin
 - If you also want a certain margin, give `pm` too. With `Ms` it is a minimum: `pidtune(GP, "PIDF", 50, pm=60, Ms=1.4)`.
 - If you would rather think in margins only, use `pidtune(GP, "PIDF", 50, pm=60, placement="least-error")`. The peaks are then at most 2.
 - From `2 * wc` up, the loop gain is at least 3 dB down, so `wc` stays the real crossover.
+- If the loop gain doesn't fall to zero at high frequency, it ends at `1 - 1/Ms` or less. Then a small extra delay can't break the limit. This matters mostly for a PID without a filter.
 - A PI gains little from this, because the crossover and the margin leave it no free parameter.
-- If no design meets the limits, the `ValueError` gives an `Ms` or a `pm` that works, if there is one.
+- If no design meets the limits, the `ValueError` says why, and suggests an `Ms` or a `pm` if it found one that works.
 
 ### Without a crossover
 

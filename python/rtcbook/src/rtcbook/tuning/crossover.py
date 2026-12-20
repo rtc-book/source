@@ -29,6 +29,11 @@ below 1, and from an octave above it, below 0.7 (3 dB down). Without that rule,
 the best design for a low ``wc`` often keeps the loop gain just below 1 far above
 ``wc``. Then the crossover is one in name only: a little more gain moves it there.
 The rule costs at most 4% of the load error in our comparisons.
+
+The loop gain of some designs doesn't fall to zero at high frequency: that of a
+PID on a plant with one more pole than zeros, or of any type on a plant with as
+many zeros as poles. There the smallest extra delay turns the loop by any angle.
+So a loop gain ``g`` counts as a peak of ``1/(1 - g)``.
 """
 
 from __future__ import annotations
@@ -42,12 +47,13 @@ from .margins import _coefficients, _frequencies, _scale
 from .noise import Program
 from .optimal import _NO_BETTER, _PROGRAM_DIFFERS, _ROUNDS, _TOP_PEAK, _above, _Found, _scaled_limits, _Search, _spread
 
-__all__ = ["least_error_at", "least_peak_at"]
+__all__ = ["least_error_at", "least_peak_at", "most_margin_at"]
 
 _STARTS = 3  # how many of the scan's best derivative gains to search from
 _CLOSE = 1e-5  # the relative accuracy of the derivative gain
 _OCTAVE, _DOWN = 2.0, 0.7  # from this many times the crossover, the loop gain is at most this
 _APART = 1e-3  # how far below 1 it must stay if it comes back up before that
+_REFERENCE = 60.0  # the margin in degrees that others are measured by
 
 
 def least_error_at(P: ct.TransferFunction, kind: str, wc: float, Ms: float, pm: float | None = None,
@@ -55,7 +61,8 @@ def least_error_at(P: ct.TransferFunction, kind: str, wc: float, Ms: float, pm: 
     """The controller of this ``kind`` ("pi", "pid" or "pidf") with the least
     :func:`~rtcbook.tuning.optimal.load_error` for ``P`` among those that cross
     over at ``wc``, with the peaks of S and T at most ``Ms``. From ``2 wc`` up,
-    the loop gain is at least 3 dB down.
+    the loop gain is at least 3 dB down. If it doesn't fall to zero, it ends at
+    ``1 - 1/Ms`` or less.
 
     With ``pm``, the phase margin is at least that many degrees, at every
     crossover. A PIDF's filter pole is at ``filter_ratio`` times ``wc``. With a
@@ -80,23 +87,40 @@ def least_error_at(P: ct.TransferFunction, kind: str, wc: float, Ms: float, pm: 
 
 
 def least_peak_at(P: ct.TransferFunction, kind: str, wc: float, filter_ratio: float = 3.0,
-                  program: Program | None = None) -> float:
+                  program: Program | None = None, pm: float | None = None, *, highest: bool = True) -> float:
     """The lowest limit on the peaks of S and T that a controller of this
     ``kind`` with a crossover at ``wc`` was found to meet, or infinity if none
-    was found that gives a stable loop."""
-    search, _ = _search(P, kind, wc, _TOP_PEAK, None, filter_ratio, program)
-    peak = search._least_peak(0.0)
-    if kind != "pi":
-        peak = min(peak, search.lowest(search._least_peak)[0])
-    return peak * _TOP_PEAK
+    was found that gives a stable loop.
+
+    With ``pm``, only designs with at least that phase margin count. With
+    ``highest=False``, the loop gain above ``wc`` doesn't matter.
+    """
+    search, _ = _search(P, kind, wc, _TOP_PEAK, pm, filter_ratio, program, aim="peak", highest=highest)
+    return max(1.0, _least(search, kind) * _TOP_PEAK)
 
 
-def _search(P, kind, wc, Ms, pm, filter_ratio, program, extra=()):
+def most_margin_at(P: ct.TransferFunction, kind: str, wc: float, Ms: float, filter_ratio: float = 3.0,
+                   program: Program | None = None) -> float:
+    """The highest phase margin in degrees that a controller of this ``kind``
+    with a crossover at ``wc`` and peaks of at most ``Ms`` was found to have, or
+    zero if none was found."""
+    search, _ = _search(P, kind, wc, Ms, _REFERENCE, filter_ratio, program, aim="margin")
+    return float(2 * np.degrees(np.arcsin(min(1.0, search.closest / _least(search, kind) / 2))))
+
+
+def _least(search, kind) -> float:
+    """The lowest value that was found of what the search measures."""
+    least = search._least_peak(0.0)
+    return least if kind == "pi" else min(least, search.lowest(search._least_peak)[0])
+
+
+def _search(P, kind, wc, Ms, pm, filter_ratio, program, extra=(), **options):
     """The search in its units, and its unit of gain. That of frequency is ``wc``."""
     num, den = (_scale(c, wc) for c in _coefficients(P))
     gain = float(abs(np.polyval(num, 1j) / np.polyval(den, 1j)))
     program = _scaled_limits(None, program, wc, gain)["program"]
-    return _AtCrossover(num / den[0] / gain, den / den[0], Ms, pm, filter_ratio if kind == "pidf" else np.inf, extra, program), gain
+    return _AtCrossover(num / den[0] / gain, den / den[0], Ms, pm, filter_ratio if kind == "pidf" else np.inf, extra, program,
+                        **options), gain
 
 
 class _AtCrossover(_Search):
@@ -104,12 +128,18 @@ class _AtCrossover(_Search):
 
     Where :class:`_Search` has a shape, this has the derivative gain ``d``, and
     its ``x`` is the integral gain ``i``.
+
+    ``aim`` is what :meth:`_peak` measures for designs that meet the other
+    limits: how far they are over the one for the "peak" or the "margin", or
+    over the worse of the two. With ``highest=False``, the loop gain above the
+    crossover doesn't matter.
     """
 
-    def __init__(self, num, den, Ms, pm, filter_ratio, extra, program):
+    def __init__(self, num, den, Ms, pm, filter_ratio, extra, program, aim=None, highest=True):
         # Points just above the crossover, to see whether the loop gain falls there, and the octave
         extra = np.concatenate([extra, 1 + np.array([1e-5, 1e-4, 1e-3, 4e-3]), [_OCTAVE]])
         super().__init__(num, den, Ms, filter_ratio, extra, program=program, also=(1.0,))
+        self.aim, self.highest = aim, highest
         # The closest that the loop may come to -1 at a crossover. With the margin pm it is at this distance.
         self.closest = 2 * np.sin(np.radians(pm) / 2) if pm else 0.0
 
@@ -138,7 +168,7 @@ class _AtCrossover(_Search):
         low, high = max(center - most, 1e-5 * (center + most)), center + most
         # Even steps of the controller's phase, and even ratios for the low gains
         phase = np.linspace(-np.arcsin(min(most, center)), np.arcsin(most), 25)
-        i = [center + np.sin(phase), _spread(low, high, 5)]
+        i = [center + np.sin(phase), _spread(low, high, 5), low + (high - low) * np.geomspace(1e-5, 0.03, 8)]
         # Controller zeros on a light resonance of the plant, and near it
         i += [d * resonance**2 * np.array([0.7, 0.85, 0.95, 1.0, 1.05, 1.15, 1.4]) for resonance, _ in self.light]
         i = np.unique(np.concatenate(i))
@@ -149,8 +179,8 @@ class _AtCrossover(_Search):
         """How far each design with one of the gains ``i`` is over its limits:
         at most 1 if it meets them. It is the larger peak of S and T over ``Ms``,
         or, if it is higher, the most that a margin asks for over what there is.
-        It is infinite where the crossover isn't the highest one, or the loop
-        gain isn't down an octave above it."""
+        It is infinite where the loop is unstable, where the crossover isn't the
+        highest one, and where the loop gain isn't down an octave above it."""
         over = np.full(len(i), np.inf)
         p = self._proportional(i, d)
         possible = np.flatnonzero(np.isfinite(p) & (i > 0))
@@ -161,20 +191,52 @@ class _AtCrossover(_Search):
         keep = slice(None, None, 4) if coarse else slice(None)
         loop, size = self._loop(p, i, d, n, self.s[keep], self.P[keep])
         with np.errstate(divide="ignore"):
-            peak = np.max(np.maximum(1.0, size) / np.abs(1 + loop), axis=1) / self.Ms
+            peak = np.max(np.maximum(1.0, size) / np.abs(1 + loop), axis=1)
             if self.program:
                 other, its_size = self._loop(p, i, d, n, self.wide_s[self.fast][keep], self.program_P[self.fast][keep])
-                peak = np.maximum(peak, np.max(np.maximum(1.0, its_size) / np.abs(1 + other), axis=1) / self.Ms)
+                peak = np.maximum(peak, np.max(np.maximum(1.0, its_size) / np.abs(1 + other), axis=1))
+            if self.highest:
+                w, top = self.w[keep], self._gain_at_top((p, i, d, n), n)
+                higher = np.any((size >= 1) & (w > 1 + 1e-6), axis=1)
+                # A loop gain that comes back up must stay away from 1, because its top can be between two frequencies.
+                higher |= np.any((size[:, 1:] > 1 - _APART) & (size[:, 1:] > size[:, :-1]) & (w[:-1] > 1), axis=1)
+                higher |= np.any((size > _DOWN) & (w >= _OCTAVE), axis=1)
+                peak = np.where(higher | (top >= 1), np.inf, np.maximum(peak, 1 / (1 - top)))
+            peak = peak / self.Ms
+            # Some unstable loops have low peaks. They would hide the stable ones beside them.
+            finite = np.flatnonzero(np.isfinite(peak))
+            peak[finite[~self._stable(p[finite], i[finite], d, n)]] = np.inf
             if self.closest:
-                peak = np.maximum(peak, self._short_of_margin(p, i, d, n, size, self.w[keep]))
-        w = self.w[keep]
-        higher = np.any((size >= 1) & (w > 1 + 1e-6), axis=1)
-        # A loop gain that comes back up must stay away from 1, because its top can be between two frequencies.
-        higher |= np.any((size[:, 1:] > 1 - _APART) & (size[:, 1:] > size[:, :-1]) & (w[:-1] > 1), axis=1)
-        higher |= np.any((size > _DOWN) & (w >= _OCTAVE), axis=1)
-        peak[higher | (self._gain_at_top((p, i, d, n), n) > 1 - 1 / self.Ms)] = np.inf
+                short = self._short_of_margin(p, i, d, n, size, self.w[keep])
+                peak = (np.where(short <= 1, peak, np.inf) if self.aim == "peak" else
+                        np.where(peak <= 1, short, np.inf) if self.aim == "margin" else np.maximum(peak, short))
         over[possible] = peak
         return over
+
+    def _stable(self, p, i, d, n) -> np.ndarray:
+        """Whether the closed loop of each design is stable, and that of the
+        program if there is one. A pole that rounding could have put on the
+        wrong side counts as stable here, and :meth:`error` decides."""
+        stable = np.ones(len(i), dtype=bool)
+        if not len(i):
+            return stable
+        top = [i] if not (d or n) else [p + i * n, i]  # of the controller, without its highest power
+        top = [d + p * n, *top] if d or n else [p, *top]
+        for num, den in [(self.num, self.den)] + ([self.program.plant] if self.program else []):
+            bottom = np.polymul(den, [n, 1.0, 0.0] if n else [1.0, 0.0])
+            closed = np.zeros((len(i), max(len(bottom), len(num) + len(top) - 1)))
+            closed[:, closed.shape[1] - len(bottom):] = bottom
+            for k, c in enumerate(top):
+                end = closed.shape[1] - (len(top) - 1 - k)
+                closed[:, end - len(num):end] += c[:, None] * num
+            known = closed[:, 0] != 0
+            matrix = np.zeros((int(known.sum()), closed.shape[1] - 1, closed.shape[1] - 1))
+            matrix[:, np.arange(1, matrix.shape[1]), np.arange(matrix.shape[1] - 1)] = 1
+            matrix[:, 0] = -closed[known, 1:] / closed[known, :1]
+            poles = np.linalg.eigvals(matrix)
+            stable[~known] = False
+            stable[known] &= np.all(poles.real < 1e-10 * np.max(np.abs(poles), axis=1, keepdims=True), axis=1)
+        return stable
 
     def _loop(self, p, i, d, n, s, P):
         """The loops of several controllers, one in each row, and their sizes."""
@@ -227,7 +289,7 @@ class _AtCrossover(_Search):
                 if inside:
                     below, allowed, above = inside
                     found.append((self._top(allowed, below, d), self._top(allowed, above, d)))
-        return [(low, high) for low, high in found if self._runs(high, d)]
+        return [(low, high) for low, high in found if low is not None and high is not None]
 
     def best(self, d, bound=np.inf) -> tuple[float, float]:
         """The least load error for a derivative gain, and its integral gain.
@@ -255,7 +317,7 @@ class _AtCrossover(_Search):
     def simplest(self, kind) -> _Found | None:
         """The best design of this kind, or a simpler one that is as good."""
         best = None
-        if self._peak(np.ones(1), 0.0)[0] <= 1 and self._runs(1.0, 0.0):  # the integrator
+        if self._peak(np.ones(1), 0.0)[0] <= 1:  # the integrator
             error = self.error(1.0, 0.0)
             best = _Found(error, "i", *self._gains(1.0, 0.0)) if np.isfinite(error) else None
         for simpler in ("pi", "pid", "pidf"):
@@ -314,36 +376,54 @@ class _AtCrossover(_Search):
         """The derivative gains to scan. A filter leaves a proportional gain
         above zero only up to some of them."""
         n = 1 / self.ratio
-        light = [(center, width) for center, width in self.light]
         # Zeros on a resonance need a small d if it is above the crossover, and a large one if it is close to it.
-        low = min([1e-3, *(0.1 / center**2 for center, _ in light if center > 1)])
-        high = max([30.0, *(2 * center / width for center, width in light)])
-        return _spread(low, min(high, (1 + n * n) / n * (1 - 1e-6)) if n else high, 10)
+        low = min([1e-3, *(0.1 / center**2 for center, _ in self.light if center > 1)])
+        high = max([30.0, *(2 * center / width for center, width in self.light)])
+        if n:
+            high = min(high, (1 + n * n) / n * (1 - 1e-6))
+        # If the loop needs nearly all the lead that there is, only a narrow range of d gives it.
+        most = np.arctan2(1, n)
+        lead = most - np.radians([0.1, 0.3, 1, 2, 4, 7, 11, 16, 22, 30])
+        narrow = (1 + n * n) * np.concatenate([np.sin(lead[lead > 0]), np.sin(most) * (1 + np.array([0, 1e-3, 3e-3, 0.01, 0.03]))])
+        return np.unique(np.concatenate([_spread(low, high, 10), narrow[(narrow > low) & (narrow < high)]]))
 
     def missed(self, found: _Found) -> np.ndarray:
         """Frequencies where a design breaks a limit that it seemed to meet."""
-        limit = 1.002 * self.Ms
-        w = [_above(self.num, self.den, found, self.filter, limit)]
-        if self.program:
-            more = _above(*self.program.plant, found, self.filter, limit)
-            w.append(more[more > _PROGRAM_DIFFERS / self.program.T])
-        top, bottom = (np.polymul(a, np.trim_zeros(b, "f"))
-                       for a, b in zip((self.num, self.den), polynomials(*found.gains, found.Tf, self.filter)))
-        x = np.union1d(self.w, _frequencies(top, bottom, np.roots(np.polyadd(top, bottom))))
+        limit, w = 1.002 * self.Ms, []
+        for num, den in [(self.num, self.den)] + ([self.program.plant] if self.program else []):
+            top, bottom = (np.polymul(a, np.trim_zeros(b, "f")) for a, b in zip((num, den), polynomials(*found.gains, found.Tf, self.filter)))
+            x = np.union1d(self.w, _frequencies(top, bottom, np.roots(np.polyadd(top, bottom))))
 
-        def size_at(x):
-            return np.abs(np.polyval(top, 1j * x) / np.polyval(bottom, 1j * x))
+            def loop_at(x):
+                return np.polyval(top, 1j * x) / np.polyval(bottom, 1j * x)
 
-        # Where the loop gain comes back up above the crossover, find its top.
-        loop = np.polyval(top, 1j * x) / np.polyval(bottom, 1j * x)
-        size = np.abs(loop)
-        tops = np.flatnonzero((size[1:-1] >= size[:-2]) & (size[1:-1] >= size[2:]) & (size[1:-1] > 0.95 * _DOWN) & (x[:-2] > 1)) + 1
-        for k in tops:
-            at = minimize_scalar(lambda y: -size_at(y), bounds=(x[k - 1], x[k + 1]), method="bounded", options={"xatol": 1e-9 * x[k]}).x
-            if size_at(at) > (1 - 1e-6 if at < _OCTAVE else 1.001 * _DOWN):
-                w.append([at])
-        if self.closest:
-            crosses = np.flatnonzero((size[1:] >= 1) != (size[:-1] >= 1))
-            crosses = crosses[(x[crosses + 1] < 1) & (np.abs(1 + loop[crosses]) < 0.99 * self.closest)]
-            w += [x[crosses], x[crosses + 1]]
+            def peak_at(x):
+                return np.maximum(1.0, np.abs(loop_at(x))) / np.abs(1 + loop_at(x))
+
+            over = np.concatenate([_above(num, den, found, self.filter, limit),
+                                   [at for at, peak in _tops(peak_at, x, 0.97 * limit) if peak > limit]])
+            if w:  # this is the program
+                w.append(over[over > _PROGRAM_DIFFERS / self.program.T])
+                break
+            w.append(over)
+            # Where the loop gain comes back up above the crossover
+            w.append([at for at, size in _tops(lambda x: np.abs(loop_at(x)), x[x > 1], 0.95 * _DOWN)
+                      if size > (1 - 1e-6 if at < _OCTAVE else 1.001 * _DOWN)])
+            if self.closest:
+                loop = loop_at(x)
+                size = np.abs(loop)
+                crosses = np.flatnonzero((size[1:] >= 1) != (size[:-1] >= 1))
+                crosses = crosses[(x[crosses + 1] < 1) & (np.abs(1 + loop[crosses]) < 0.99 * self.closest)]
+                w += [x[crosses], x[crosses + 1]]
         return np.setdiff1d(np.concatenate(w), self.w)
+
+
+def _tops(function, x, worth) -> list[tuple[float, float]]:
+    """The local maxima of a function, as (frequency, value), from those of its
+    values at the frequencies ``x`` that are above ``worth``."""
+    y = function(x)
+    tops = []
+    for k in np.flatnonzero((y[1:-1] >= y[:-2]) & (y[1:-1] >= y[2:]) & (y[1:-1] > worth)) + 1:
+        found = minimize_scalar(lambda x: -function(x), bounds=(x[k - 1], x[k + 1]), method="bounded", options={"xatol": 1e-9 * x[k]})
+        tops.append((float(found.x), float(-found.fun)))
+    return tops

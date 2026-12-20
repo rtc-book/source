@@ -125,11 +125,12 @@ The one case where the PI did better has Ms = 29.7, far above the limit of 2 whe
 
 The crossover and the margin leave one parameter of a PID free. Equal zeros use it up with a rule. Karimi, Garcia and Longchamp [15] use it to set the slope of the Nyquist curve at the crossover instead. `pidtune(L, kind, wc, Ms=1.4)` uses it, and the margin too, for the least load error. (`least_error_at()`)
 
-### What is optimized
+### What it minimizes, and the limits
 
 - **The load error** is that of [Part 2](#what-is-optimized): the integrated absolute error (IAE) after a unit step at the plant's input.
 - **The crossover** is at `wc`, and it is the highest one. From an octave above it, the loop gain is at least 3 dB down.
 - **The limit on the peaks** is that of Part 2 too: |S| and |T| are at most `Ms`. With `T`, so are those of the program.
+- **A loop gain that doesn't fall to zero** at high frequency ends at 1 − 1/`Ms` or less. This concerns a PID on a plant with one more pole than zeros, and every type on a plant with as many zeros as poles. There the smallest extra delay turns the loop by any angle, so a loop gain g gives a peak of up to 1/(1 − g).
 - **The margin** is at least `pm`, at every crossover, if you give it.
 
 You can ask for this in three ways:

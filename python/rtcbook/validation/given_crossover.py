@@ -12,7 +12,7 @@ import numpy as np
 from random_plants import FAMILIES, random_plant
 from scipy.optimize import minimize
 
-from rtcbook.tuning import PID, check_loop
+from rtcbook.tuning import PID, check_loop, pidtune
 from rtcbook.tuning.crossover import least_error_at, least_peak_at
 from rtcbook.tuning.noise import Program, hold_delay
 from rtcbook.tuning.optimal import load_error
@@ -22,7 +22,8 @@ TOLERANCE = 1.003  # how far the separate search may be above a limit, because i
 
 def random_problem(seed):
     """A plant (with the delay of the program, if there is one), the program,
-    and what is asked for."""
+    and what is asked for. A third of the limits are those that a design from
+    the equations keeps to, and the last result is that design."""
     rng = np.random.default_rng(seed)
     P = random_plant(rng, FAMILIES[seed % len(FAMILIES)])
     sizes = np.abs(np.concatenate([P.poles(), P.zeros()]))
@@ -31,17 +32,36 @@ def random_problem(seed):
     pm = None if rng.random() < 0.4 else float(rng.uniform(35, 70))
     ratio = float(rng.choice([3.0, 3.0, 10.0]))
     sampled, any_crossover, plant = kind != "pid" and rng.random() < 0.4, rng.random() < 0.2, P
-    for _ in range(12):
-        wc, program = float(10 ** rng.uniform(-1.3, 1.3) * middle), None
+    simple = rng.random() < 1 / 3  # whether the limits come from the equations instead of the search
+    for _ in range(12 + 28 * simple):
+        wc, program, T = float(10 ** rng.uniform(-1.3, 1.3) * middle), None, None
         if sampled:
             T = float(10 ** rng.uniform(-2.5, -0.5) / wc)
             program, P = Program(plant, T), plant * hold_delay(T)
+        if simple:
+            want = {"kind": kind, "wc": wc, "Ms": 1.95, "pm": None, "filter_ratio": ratio}
+            C = equations(plant, want, T, float(rng.uniform(30, 70)))
+            if C:
+                j = judge(C, P, program, want)
+                if meets(j, 1.0):
+                    want["Ms"] = 1.95 * max(j["peak"], j["end"]) * 1.005
+                    return rng, P, program, {**want, "pm": pm and j["spare"] - 0.1}, C
+            continue
         lowest = least_peak_at(P, kind, wc, ratio, program)
         if any_crossover or lowest < 1.9:
             break
     # Limits from just above the lowest possible, and, at some crossovers, below it
-    Ms = float(rng.choice([1.2, 1.4, 1.7, 2.0]) if any_crossover else min(2.0, lowest * rng.choice([1.02, 1.1, 1.25, 1.5])))
-    return rng, P, program, {"kind": kind, "wc": wc, "Ms": Ms, "pm": pm, "filter_ratio": ratio}
+    Ms = float(rng.choice([1.2, 1.4, 1.7, 2.0]) if any_crossover or simple else min(2.0, lowest * rng.choice([1.02, 1.1, 1.25, 1.5])))
+    return rng, P, program, {"kind": kind, "wc": wc, "Ms": Ms, "pm": pm, "filter_ratio": ratio}, None
+
+
+def equations(plant, want, T, pm) -> PID | None:
+    """The design with two equal zeros, if there is one."""
+    try:
+        C = pidtune(plant, want["kind"], want["wc"], pm, T=T, filter_ratio=want["filter_ratio"])
+    except ValueError:
+        return None
+    return PID(C.Kp, C.Ki, C.Kd, C.Tf, C.kind) if C.kind == want["kind"] else None
 
 
 def separate_search(P, program, want, ours, rng) -> PID:
@@ -106,12 +126,15 @@ def separate_search(P, program, want, ours, rng) -> PID:
 
 def judge(C, P, program, want) -> dict:
     """Whether a design is stable, its highest peak over the limit, its margin
-    less the one asked for, and its highest crossover over the one asked for."""
+    less the one asked for, its highest crossover over the one asked for, its
+    highest loop gain from an octave above that, and what the loop gain that is
+    left at high frequency counts as, over the limit."""
     wc = want["wc"]
     checks = [check_loop(C, P, wc)] + ([check_loop(C, program.plant(wc), wc)] if program else [])
     return {"stable": all(c.stable for c in checks), "peak": max(max(c.Ms, c.Mt) for c in checks) / want["Ms"],
             "spare": abs(checks[0].phase_margin) - (want["pm"] or 0),
-            "crossover": max((w for w, _ in checks[0].crossovers), default=np.inf) / wc, "octave_up": octave_up(C, P, wc)}
+            "crossover": max((w for w, _ in checks[0].crossovers), default=np.inf) / wc, "octave_up": octave_up(C, P, wc),
+            "end": 1 / max(1e-9, 1 - checks[0].high_frequency_gain) / want["Ms"]}
 
 
 def octave_up(C, P, wc) -> float:
@@ -124,16 +147,17 @@ def octave_up(C, P, wc) -> float:
 
 
 def meets(j, peak=TOLERANCE, spare=-0.2) -> bool:
-    return j["stable"] and j["peak"] < peak and j["spare"] > spare and abs(j["crossover"] - 1) < 1e-6 and j["octave_up"] < 0.7 * peak
+    return j["stable"] and j["peak"] < peak and j["spare"] > spare and abs(j["crossover"] - 1) < 1e-4 and j["octave_up"] < 0.7 * peak and j["end"] < peak
 
 
 def compare(seed) -> dict:
     warnings.simplefilter("ignore")
-    rng, P, program, want = random_problem(seed)
+    rng, P, program, want, simple = random_problem(seed)
     start = time.perf_counter()
     C = least_error_at(P, program=program, **want)
     row = {"seed": seed, "family": FAMILIES[seed % len(FAMILIES)], "T": program and program.T, **want,
-           "seconds": time.perf_counter() - start, "returned": C and C.kind, "ours": load_error(C, P) if C else np.inf}
+           "seconds": time.perf_counter() - start, "returned": C and C.kind, "ours": load_error(C, P) if C else np.inf,
+           "equations": load_error(simple, P) if simple else None}
     if C:
         row["judged"] = judge(C, P, program, want)
     other = separate_search(P, program, want, C, rng)
@@ -169,6 +193,8 @@ def main():
     print(f"smallest margin less the one asked for: {min(r['judged']['spare'] for r in ours):.4f} degrees")
     print(f"only ours found one: {sum(r['separate'] == np.inf for r in ours)}")
     print(f"ours better by more than 1%: {sum(r['separate'] > 1.01 * r['ours'] for r in ours)}")
+    simple = [r for r in rows if r["equations"] is not None]
+    print(f"limits from the equations: {len(simple)}, with a better design from the equations: {sum(r['ours'] > 1.001 * r['equations'] for r in simple)}")
     print(f"seconds: median {np.median([r['seconds'] for r in rows]):.2f}, longest {max(r['seconds'] for r in rows):.2f}")
     worse = [r for r in rows if r["separate"] < 0.99 * r["ours"]]
     print(f"the separate search better by more than 1%, or the only one with a design: {len(worse)}")

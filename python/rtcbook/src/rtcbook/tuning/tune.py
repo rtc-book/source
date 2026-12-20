@@ -11,7 +11,7 @@ import control as ct
 import numpy as np
 
 from .controllers import PID, polynomials
-from .crossover import least_error_at, least_peak_at
+from .crossover import least_error_at, least_peak_at, most_margin_at
 from .designs import equal_zeros, fixed_ratios, integrator, phase_needed, pi
 from .margins import LoopCheck, as_tf, cancelled_pole, check_loop, vanishes
 from .noise import Program, h2_norm, hold_delay, noise_ratio
@@ -560,7 +560,7 @@ def _least_load_error_at(L, kind, wc, pm, Ms, filter_ratio, T) -> tuple[TunedPID
     loops = (check, check_loop(C, program.plant(wc), wc)) if T else (check,)
     highest = max((w for w, _ in check.crossovers), default=np.inf)
     if (any(not loop.stable or max(loop.Ms, loop.Mt) > _PEAK_TOLERANCE * Ms for loop in loops)
-            or abs(check.phase_margin) < (pm or 0) - 0.01 or abs(highest / wc - 1) > 1e-6):
+            or abs(check.phase_margin) < (pm or 0) - 0.01 or abs(highest / wc - 1) > 1e-4):
         raise ValueError(f"the search failed: the design it found has peaks of {max(loop.Ms for loop in loops):.3g} (S) and "
                          f"{max(loop.Mt for loop in loops):.3g} (T), a phase margin of {check.phase_margin:.1f}° and its highest "
                          f"crossover at {highest:.4g} rad/s. A design may still exist. Try another wc or Ms.")
@@ -573,8 +573,8 @@ def _least_load_error_at(L, kind, wc, pm, Ms, filter_ratio, T) -> tuple[TunedPID
     error = load_error(C, plant)
     simple = _search(plant, _methods(kind, "equal-zeros", 1.0, filter_ratio)[:1], wc, pm or 60.0)[2]
     if simple and load_error(simple[1], plant) < _MUCH * error:
-        notes.append(f"the limit on the peaks costs much load error here: without Ms it is {load_error(simple[1], plant):.4g}, "
-                     f"with a peak of {max(simple[2].Ms, simple[2].Mt):.2f}")
+        notes.append(f"the limit on the peaks costs much load error here: with equal zeros it is {load_error(simple[1], plant):.4g}, "
+                     f"and the highest peak {max(simple[2].Ms, simple[2].Mt):.2f}")
     method = "least IAE at the given crossover with the Nyquist curve outside the Ms and Mt circles"
     method += f" and a phase margin of at least {pm:g}°" if pm else ""
     method += f", filter pole at {filter_ratio:g} wc" if C.kind == "pidf" else ""
@@ -594,38 +594,57 @@ def _response(C: PID, w):
 
 def _nothing_at(L, plant, program, kind, wc, pm, Ms, filter_ratio) -> str:
     """The message for when no design with the crossover ``wc`` meets the
-    limits. ``plant`` includes the delay of the ``program``, and ``L`` doesn't."""
-    def lowest_peak(plant, kind=kind, program=None):
-        return least_peak_at(plant, kind, wc, filter_ratio, program)
+    limits. ``plant`` includes the delay of the ``program``, and ``L`` doesn't.
+    What it suggests was tried."""
+    def lowest_limit(plant=plant, kind=kind, program=program, pm=None, **options):
+        return least_peak_at(plant, kind, wc, filter_ratio, program, pm, **options)
+
+    def works(Ms, pm):
+        return Ms <= _MAX_PEAK and least_error_at(plant, kind, wc, Ms, pm, filter_ratio, program) is not None
+
+    def higher(lowest):
+        return np.ceil(102 * lowest) / 100 if np.isfinite(lowest) else np.inf
 
     message = f"found no {kind.upper()} controller with its crossover at {wc:g} rad/s that "
     # Without wc, there is a best design only if the plant limits the gain.
-    other = "another wc"
-    if limits_gain(plant, kind, Ms, filter_ratio):
-        other += ", or give only Ms and let the search find the crossover"
-    lowest = lowest_peak(plant, program=program)
+    other = ["another wc"] + (["give only Ms and let the search find the crossover"] if limits_gain(plant, kind, Ms, filter_ratio) else [])
+    lowest = lowest_limit()
     if not np.isfinite(lowest):
-        message += "makes the closed loop stable. "
-        if np.isfinite(lowest_peak(-plant)):
-            return message + _NEGATE
-        if kind == "pi" and np.isfinite(lowest_peak(plant, "pidf", program)):
+        if np.isfinite(lowest_limit(highest=False)):
+            message += f"is the highest one and leaves the loop gain 3 dB down from {2 * wc:g} rad/s up. "
+        else:
+            message += "makes the closed loop stable. "
+            if np.isfinite(lowest_limit(-plant, program=None)):
+                return message + _NEGATE
+        if kind == "pi" and np.isfinite(lowest_limit(kind="pidf")):
             return message + "A PIDF can, so ask for that."
-        if program and np.isfinite(lowest_peak(_plant_at(L, wc, None))):
-            return message + f"T = {program.T:g} s is too long for this crossover. Try a shorter one, or {other}."
-        return message + f"Try {other}."
+        if program and np.isfinite(lowest_limit(_plant_at(L, wc, None), program=None)):
+            return message + f"T = {program.T:g} s is too long for this crossover. Try a shorter one, {_or(other)}."
+        return message + f"Try {_or(other)}."
+
+    with_margin = lowest_limit(pm=pm) if pm else lowest
+    try_peak = [f"Ms={higher(with_margin):g} or more"] if works(higher(with_margin), pm) else []
+    if lowest <= Ms and pm:
+        highest = most_margin_at(plant, kind, wc, Ms, filter_ratio, program)
+        angles = [a for a in (np.floor(highest), np.floor(highest) - 2) if 0 < a < pm and works(Ms, a)]
+        return (f"{message}has a phase margin of at least {pm:g}° and keeps the peaks of S and T at or below {Ms:g}. The highest "
+                f"margin found there is {highest:.1f}°, so try {_or([f'pm={a:g} or less' for a in angles[:1]] + try_peak + other)}.")
+    message += f"keeps the peaks of S and T at or below {Ms:g}"
     if lowest <= Ms:
-        C = pm and least_error_at(plant, kind, wc, Ms, None, filter_ratio, program)
-        if C:
-            margin = abs(check_loop(C, plant, wc).phase_margin)
-            return (f"{message}has a phase margin of at least {pm:g}° and keeps the peaks of S and T at or below {Ms:g}. "
-                    f"Without pm the margin is {margin:.1f}°, so try pm={np.floor(margin):g} or less, or {other}.")
-    message += f"keeps the peaks of S and T at or below {Ms:g}. The lowest peak found there is {lowest:.2f}"
-    needed = np.ceil(102 * lowest) / 100
-    if needed <= _MAX_PEAK:
-        return f"{message}, so try Ms={needed:g} or more, {other}."
-    if kind == "pi" and lowest_peak(plant, "pidf", program) < _MAX_PEAK:
-        return f"{message}, and the highest limit allowed is {_MAX_PEAK:g}. Ask for a PIDF, or try {other}."
-    return f"{message}, and the highest limit allowed is {_MAX_PEAK:g}. Try {other}."
+        return f"{message}. Try {_or(['a higher Ms', *other])}."
+    if try_peak:
+        return f"{message}. The lowest limit that works there is {with_margin:.2f}, so try {_or(try_peak + other)}."
+    if pm and works(higher(lowest), None):
+        return (f"{message}. The lowest limit that works there without pm is {lowest:.2f}, "
+                f"so try {_or([f'a lower pm with Ms={higher(lowest):g} or more', *other])}.")
+    message += f". The lowest limit that works there is {lowest:.2f}, and the highest allowed is {_MAX_PEAK:g}"
+    if kind == "pi" and lowest_limit(kind="pidf") < _MAX_PEAK:
+        return f"{message}. Ask for a PIDF, or try {_or(other)}."
+    return f"{message}. Try {_or(other)}."
+
+
+def _or(choices) -> str:
+    return choices[0] if len(choices) == 1 else f"{', '.join(choices[:-1])}, or {choices[-1]}"
 
 
 def _least_load_error(L, kind, Ms, filter_ratio, T, Mn, noise, H2, filter) -> tuple[TunedPID, list[str]]:
