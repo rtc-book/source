@@ -216,7 +216,11 @@ The first design for each plant is by Panagopoulos et al., the others are from [
 
 ### Comparison with a separate search
 
-@@SEPARATE@@
+We also compared the search with a separate one, on 480 random problems: plants of every family, types, crossovers, limits, margins and sample periods. The separate search starts from random Ti and Td, and improves them with the Nelder–Mead method.
+
+- Ours found a design in 259 problems. Every one keeps to its limits: the peaks within 0.03%, and the margin exactly.
+- The separate search never found one with a load error more than 1% lower, and it found none where ours didn't. In 14 problems only ours found one.
+- In 82 of the problems the limits are those of a design with equal zeros. Ours was never worse than that design.
 
 The script is [`validation/given_crossover.py`](../validation/README.md#comparing-the-search-at-a-given-crossover).
 
