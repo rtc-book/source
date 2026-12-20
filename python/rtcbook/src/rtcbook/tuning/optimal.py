@@ -440,9 +440,9 @@ def _sizes(roots: np.ndarray) -> np.ndarray:
 
 def _resonances(roots: np.ndarray) -> list[tuple[float, float]]:
     """The light resonances (or notches) among the poles (or zeros), as
-    (frequency, width). An undamped one is moved by a billionth, because the
+    (frequency, width). An undamped one is moved by a billionth, because a
     response has no value at the pole itself."""
-    return [(float(x.imag * (1 + 1e-9 * (abs(x.real) < 1e-9 * abs(x)))), float(max(abs(x.real), 1e-4 * abs(x))))
+    return [(x.imag * (1 + 1e-9) if abs(x.real) < 1e-9 * abs(x) else x.imag, max(abs(x.real), 1e-4 * abs(x)))
             for x in roots if x.imag > 0 and abs(x.real) < 0.2 * abs(x)]
 
 
@@ -513,6 +513,8 @@ class _Search:
         self.most_ratio = 1e4 * max([1.0, *(center / width for center, width in light + notches)]) ** 2
         w = [_spread(1e-4 * self.slowest, 1e-2 * self.slowest, 50), _spread(1e-2 * self.slowest, 1e3 * self.fastest, 200)]
         self.w = np.unique(np.concatenate([*w, extra, *(_near(*root, 60) for root in sharp)]))
+        # The response has no value at an undamped pole, so move a point that is exactly there by a billionth.
+        self.w = np.where(np.polyval(den, 1j * self.w) == 0, self.w * (1 + 1e-9), self.w)
         self.s = 1j * self.w
         self.P = np.polyval(num, self.s) / np.polyval(den, self.s)
         # Next to a light resonance the allowed crossovers can be a very narrow range.

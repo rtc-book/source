@@ -185,6 +185,19 @@ def test_undamped_resonance(P, wc, error):
     assert C.stable and C.iae == pytest.approx(error, rel=0.1)
 
 
+@pytest.mark.parametrize("pole", [2.0, 3.0, 10.0, 100.0])
+def test_undamped_resonance_on_the_grid_of_frequencies(pole):
+    # Any of the search's frequencies can be exactly that of the pole.
+    P = ct.tf([pole**2], [1, 0, pole**2]) / (S + 1)
+    for kind in ("PI", "PIDF"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            try:
+                assert pidtune(P, kind, 1.0, Ms=2).stable
+            except ValueError as error:
+                assert "with its crossover at 1 rad/s that" in str(error)
+
+
 def test_undamped_resonance_in_a_program_without_a_crossover():
     C = pidtune(ct.tf([1], [1, 0, 4]), "PIDF", T=0.01)
     assert C.stable and max(C.Ms, C.Mt) < 1.4035

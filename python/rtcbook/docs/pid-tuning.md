@@ -169,7 +169,7 @@ C(j) = Kp + Kd n/(1 + n²) + j (Kd/(1 + n²) − Ki)
 so Ki and Kd give Kp. The search has only these two:
 
 1. Scan Kd, and search from the best three values.
-2. For each Kd, find the ranges of Ki that keep to every limit.
+2. For each Kd, find the ranges of Ki that give a stable loop and keep to every limit.
 3. Find the least load error in each range. It can be at either end or inside. A lower Ki leaves more Kp, and that damps the loop.
 
 A simpler type is returned if it is within 0.1% of the best, as in Part 2.
