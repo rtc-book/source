@@ -47,12 +47,13 @@ d.keys()
 
 ## Tuning a PID controller
 
-`rtcbook.pidtune()` designs a controller for the continuous loop `L` (plant times sensor). `kind` is `"PI"`, `"PID"` or `"PIDF"` (a PID with a filtered derivative). There are two ways to use it:
+`rtcbook.pidtune()` designs a controller for the continuous loop `L` (plant times sensor). `kind` is `"PI"`, `"PID"` or `"PIDF"` (a PID with a filtered derivative). There are three ways to use it:
 
 - `pidtune(L, kind, wc, pm=60)`: the loop crosses 0 dB at `wc` rad/s with a phase margin of `pm` degrees.
-- `pidtune(L, kind, Ms=1.4)`: the controller has the least load error (IAE) that a robust loop allows. The peaks of the sensitivity functions S and T are at most `Ms`. You can also limit the measurement noise in the output.
+- `pidtune(L, kind, wc, Ms=1.4)`: the controller has the least load error (IAE) that is possible with a crossover at `wc` and a robust loop. The peaks of the sensitivity functions S and T are at most `Ms`.
+- `pidtune(L, kind, Ms=1.4)`: the same, and the search also finds the best crossover. You can also limit the measurement noise in the output.
 
-If a program will run the controller, give its sample period in seconds as `T`, in either way.
+If a program will run the controller, give its sample period in seconds as `T`, in any of them.
 
 ### With a crossover
 
@@ -87,6 +88,22 @@ Sources: Åström & Hägglund (1984), eqs. 9-12; Ziegler & Nichols (1942)
 - A warning also tells you when the peak sensitivity Ms is above 2, which means the loop is sensitive to errors in the plant model.
 - `C.phase_margin`, `C.Ms`, `C.Mt`, `C.Mn`, `C.gain_up`, `C.gain_down` and `C.crossovers` hold the numbers in the report, and `C.references` the publications.
 - `placement="fixed-ratios"` uses the rule of rtcbook 0.2.0: the integral zero is at `wc/10`. The default makes the two zeros equal.
+
+### The least load error at a crossover
+
+The design above follows a fixed rule. It is simple, but it can leave much load error. If you give `Ms` too, the tuner looks for the best design at your crossover:
+
+```python
+C = rtcbook.pidtune(GP, "PIDF", 50, T=0.005)          # load error 1.54, margin 60.0°
+C = rtcbook.pidtune(GP, "PIDF", 50, T=0.005, Ms=1.4)  # load error 0.418, margin 60.2°
+```
+
+- `Ms` limits the peaks of S and T, which is another way to ask for a robust loop. It guarantees a phase margin: at least 49° for 1.2, 42° for 1.4, 36° for 1.6 and 29° for 2. The report gives the margin that came out.
+- If you also want a certain margin, give `pm` too. With `Ms` it is a minimum: `pidtune(GP, "PIDF", 50, pm=60, Ms=1.4)`.
+- If you would rather think in margins only, use `pidtune(GP, "PIDF", 50, pm=60, placement="least-error")`. The peaks are then at most 2.
+- From `2 * wc` up, the loop gain is at least 3 dB down, so `wc` stays the real crossover.
+- A PI gains little from this, because the crossover and the margin leave it no free parameter.
+- If no design meets the limits, the `ValueError` gives an `Ms` or a `pm` that works, if there is one.
 
 ### Without a crossover
 
@@ -167,7 +184,7 @@ C = rtcbook.pidtune(GP, "PIDF", T=0.005, noise=6, filter="measurement")  # load 
 
 ### Sources
 
-The design methods come from the literature: mainly Åström and Hägglund's 1984 paper on phase-margin tuning, Garpinger and Hägglund's 2008 paper on robust PID design, and the limits on measurement noise of Šekara and Mataušek (2012), Garpinger (2015) and Soltesz et al. (2017). [How `pidtune()` designs a controller](https://github.com/rtc-book/source/blob/main/python/rtcbook/docs/pid-tuning.md) gives each formula and its source, and compares the designs with published ones. These aren't the methods of MATLAB's `pidtune()`.
+The design methods come from the literature: mainly Åström and Hägglund's 1984 paper on phase-margin tuning, Garpinger and Hägglund's 2008 paper on robust PID design, the 2007 paper of Karimi, Kunze and Longchamp on designs with a given crossover, and the limits on measurement noise of Šekara and Mataušek (2012), Garpinger (2015) and Soltesz et al. (2017). [How `pidtune()` designs a controller](https://github.com/rtc-book/source/blob/main/python/rtcbook/docs/pid-tuning.md) gives each formula and its source, and compares the designs with published ones.
 
 ## Writing a controller to a C header
 

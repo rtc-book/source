@@ -1,13 +1,14 @@
 # How `rtcbook.pidtune()` designs a controller
 
-`rtcbook.pidtune()` designs a PI, PID or PIDF controller C for a loop L (plant times sensor). There are two ways to use it:
+`rtcbook.pidtune()` designs a PI, PID or PIDF controller C for a loop L (plant times sensor). There are three ways to use it:
 
 - `pidtune(L, kind, wc, pm)`: the loop C·L crosses 0 dB at `wc` with the phase margin `pm`. [Part 1](#part-1-a-given-crossover) explains it.
+- `pidtune(L, kind, wc, Ms=1.4)`: the controller has the least load error that is possible with a crossover at `wc` and a robust loop. [The end of Part 1](#the-least-load-error-at-a-given-crossover) explains it.
 - `pidtune(L, kind)`: no crossover is given. The controller has the least load error that a robust loop allows. [Part 2](#part-2-no-crossover-given) explains it.
 
 Two options help if you need them:
 
-- **The controller runs as a program.** Give its sample period in seconds as `T`, in either way. [Part 2](#put-the-delay-in-the-model) says what it does.
+- **The controller runs as a program.** Give its sample period in seconds as `T`, in any of them. [Part 2](#put-the-delay-in-the-model) says what it does.
 - **The controller's output is too noisy.** Without a crossover you can limit the noise: with `Mn` for errors that come in steps, such as an encoder's counts ([Part 3](#part-3-a-limit-on-measurement-noise)), or with `noise` for random errors ([Part 4](#part-4-a-limit-on-random-noise)). Both parts start with how to use the limit, and you don't need the theory for that.
 
 This note gives each formula, where it is published, and which function in `rtcbook.tuning` uses it. The numbers in brackets refer to the list at the end.
@@ -86,7 +87,7 @@ The result also reports these numbers, which don't decide whether a design is us
 - **Mt**, the peak of |T| = |C·L/(1 + C·L)|. If Mt is above 2 and Ms isn't, the report has a note.
 - **The gain limits**: how far the loop gain can rise or fall before the closed loop goes unstable.
 
-With `T`, the loop includes the delay of the sampling, and the margin `pm` holds with it. That takes more lead from the controller, which can cost much load error. For the motor of section 8.5 at 50 rad/s and 60°, `T=0.005` raises the lead from 59° to 67° and the load error from 0.26 to 1.5. A smaller `pm` avoids most of that: 52° gives 0.23, with an Ms of 1.45.
+With `T`, the loop includes the delay of the sampling, and the margin `pm` holds with it. That takes more lead from the controller, which can cost much load error. For the motor of section 8.5 at 50 rad/s and 60°, `T=0.005` raises the lead from 59° to 67° and the load error from 0.26 to 1.5. A smaller `pm` avoids most of that: 52° gives 0.23, with an Ms of 1.45. So does [the search below](#the-least-load-error-at-a-given-crossover): `Ms=1.4` gives 0.42 with the same margin.
 
 The design is then checked as a program too ([Part 4](#how-the-program-is-analyzed) explains how). If the program's highest peak of S and T is more than 5% above the design's, the report has a note, and above 2 Python shows a warning. If the program is unstable, you get a `ValueError`. That happens if the gain is still high near half the sample rate.
 
@@ -119,6 +120,104 @@ We asked for a PIDF with a 60° margin on 16 plants at 17 crossovers each. The p
 | fixed ratios, where lead is needed | 61 | 61 | 37% lower | 3% higher |
 
 The one case where the PI did better has Ms = 29.7, far above the limit of 2 where the warning starts. So equal zeros usually reject loads better than a PI, but they amplify measurement noise more. When a PI would also meet the margin, the report says so.
+
+## The least load error at a given crossover
+
+The crossover and the margin leave one parameter of a PID free. Equal zeros use it up with a rule. Karimi, Garcia and Longchamp [15] use it to set the slope of the Nyquist curve at the crossover instead. `pidtune(L, kind, wc, Ms=1.4)` uses it, and the margin too, for the least load error. (`least_error_at()`)
+
+### What is optimized
+
+- **The load error** is that of [Part 2](#what-is-optimized): the integrated absolute error (IAE) after a unit step at the plant's input.
+- **The crossover** is at `wc`, and it is the highest one. From an octave above it, the loop gain is at least 3 dB down.
+- **The limit on the peaks** is that of Part 2 too: |S| and |T| are at most `Ms`. With `T`, so are those of the program.
+- **The margin** is at least `pm`, at every crossover, if you give it.
+
+You can ask for this in three ways:
+
+| Call | Peaks at most | Margin at least |
+|---|---|---|
+| `pidtune(L, kind, wc, Ms=1.4)` | 1.4 | what the peaks guarantee |
+| `pidtune(L, kind, wc, pm=60, Ms=1.4)` | 1.4 | 60° |
+| `pidtune(L, kind, wc, pm=60, placement="least-error")` | 2 | 60° |
+
+### Ms and the phase margin
+
+The peak of |S| is one over the smallest distance between the Nyquist curve and −1 [4, sec. 12.2]. At a crossover that distance is 2·sin(pm/2), so a limit on the peak guarantees a margin of at least 2·asin(1/(2·Ms)):
+
+| `Ms` | Margin of at least |
+|---|---|
+| 1.2 | 49° |
+| 1.3 | 45° |
+| 1.4 | 42° |
+| 1.6 | 36° |
+| 1.8 | 32° |
+| 2.0 | 29° |
+
+The reverse isn't true. A margin looks at the loop only at its crossovers, and the Nyquist curve can come closer to −1 between them. That is why the peaks are limited even if you ask only for a margin.
+
+### The method
+
+Karimi, Kunze and Longchamp [16] bound the crossover from below. They maximize a robustness margin (sec. 3.3), or they bound that margin and maximize the integral gain (sec. 3.4). The problem here is much like the second one, with three differences: the crossover is fixed, the limits are on the peaks of |S| and |T|, and the aim is the least IAE. Gulgonul [17] also minimizes an IAE at a given crossover, for a step in the reference and with exactly the margin asked for.
+
+With the crossover at 1 and the plant's gain there at 1, the controller's gain at the crossover must be 1 as well. With n = 1/`filter_ratio` (zero without a filter), the controller there is
+
+```
+C(j) = Kp + Kd n/(1 + n²) + j (Kd/(1 + n²) − Ki)
+```
+
+so Ki and Kd give Kp. The search has only these two:
+
+1. Scan Kd, and search from the best three values.
+2. For each Kd, find the ranges of Ki that keep to every limit.
+3. Find the least load error in each range. It can be at either end or inside. A lower Ki leaves more Kp, and that damps the loop.
+
+A simpler type is returned if it is within 0.1% of the best, as in Part 2.
+
+**Why 3 dB an octave up.** If `wc` is low for the plant, the least load error comes with a loop gain just below 1 far above `wc`. In 19 of the 93 designs of the comparison below it came back up above 0.9. A little more gain would move such a crossover far up, so `wc` would say little about the loop. The rule prevents this. It lost none of the 93 designs, and it cost at most 4% of the load error.
+
+### What it gains
+
+The motor of section 8.5 at 50 rad/s, as a program with `T=0.005`:
+
+| | Load error | Highest peak | Margin | Mn |
+|---|---|---|---|---|
+| equal zeros, `pm=60` | 1.54 | 1.39 | 60° | 20.7 |
+| `Ms=1.4`, also with `pm=60` | 0.418 | 1.39 | 60° | 21.1 |
+| `pm=60, placement="least-error"` | 0.366 | 1.53 | 60° | 21.3 |
+| `Ms=1.6` | 0.040 | 1.60 | 42° | 20.8 |
+
+In the second row the program's peak is at the limit, 1.40, and the design's is a little lower.
+
+We also asked for a PIDF on the 16 plants of the comparison above, at 9 crossovers each over two decades, with peaks of at most 1.4:
+
+| Load error over that of equal zeros | Designs found, of 144 | Median | Best tenth |
+|---|---|---|---|
+| `Ms=1.4` | 93 | 0.86 | 0.22 |
+| `pm=60, Ms=1.4` | 93 | 0.88 | 0.38 |
+
+The last two columns are for the 44 cases where equal zeros also give a PIDF with such peaks. For a PI there is little to gain, because the crossover and the margin already fix it.
+
+### Comparison with published designs
+
+Tables 1 and 2 of [16] give PID designs with a filter (Tf = 0.1 s) for e^(−5s)/(s + 1)³ and (1 − 2s)/(s + 1)³. We asked for the least load error at each design's own crossover, with its own highest peak as the limit. The delay is an 8th-order Padé approximation.
+
+| Plant | Kp, Ki, Kd in [16] | Crossover | Highest peak | Load error, published | from the gains | ours |
+|---|---|---|---|---|---|---|
+| with delay | 0.555, 0.173, 0.966 | 0.17 | 2.02 | 9.10 | 9.15 | 8.12 |
+| | 0.241, 0.127, 0.678 | 0.12 | 1.77 | 12.20 | 12.20 | 8.65 |
+| | 0.608, 0.139, 1.039 | 0.14 | 1.99 | 7.54 | 7.54 | 7.48 |
+| | 0.263, 0.106, 0.640 | 0.10 | 1.51 | 11.38 | 11.39 | 9.93 |
+| with a right-half-plane zero | 0.542, 0.262, 0.428 | 0.28 | 2.04 | 6.11 | 6.10 | 5.96 |
+| | 0.247, 0.196, 0.278 | 0.19 | 1.78 | 8.23 | 8.26 | 6.69 |
+| | 0.541, 0.208, 0.428 | 0.23 | 1.98 | 6.10 | 6.11 | 6.07 |
+
+The first design for each plant is by Panagopoulos et al., the others are from [16]. They aim at the most integral gain, not at the least IAE, so ours being lower is no surprise. What the table shows is that the load errors agree and that the search doesn't miss these designs.
+
+### Comparison with a separate search
+
+@@SEPARATE@@
+
+The script is [`validation/given_crossover.py`](../validation/README.md#comparing-the-search-at-a-given-crossover).
 
 # Part 2: no crossover given
 
@@ -548,13 +647,11 @@ The script is [`validation/random_plants.py`](../validation/README.md#comparing-
 
 - The plant must be continuous-time, with one input and one output. Replace a delay with a Padé approximation (`control.pade`). For the delay of the sampling, `T` does that.
 - `T` describes a program that converts C with Tustin's method and holds its output between samples. A `"PID"` without a filter can't run that way: it would have a pole at z = −1. Ask for a `"PIDF"`.
-- Both modes design for load disturbances and robustness. The response to a step in the reference can overshoot.
+- All modes design for load disturbances and robustness. The response to a step in the reference can overshoot.
 - It refuses a plant with a pole on the imaginary axis (other than s = 0) or to its right that one of its own zeros cancels. No controller can make that loop stable.
 - Pass a state-space model as it is. Converting it with `control.tf` first can lose accuracy, above all for a plant with a low gain.
 - Only designs with positive gains are considered. For a plant with a negative gain, tune −L and change the sign of the gains.
-- Without `wc`, a PI takes less than a second and a PIDF a few seconds. A plant with several light resonances, or a very sharp one (a damping ratio of 0.001, say), can take 10 seconds or more, and up to about a minute with a limit on the noise, above all if there is no design and the error has to say which limit works.
-
-MATLAB's `pidtune()` uses a different method, described in US patents 8,467,888 and 9,886,008. This package doesn't implement it, so its PID and PIDF gains differ from MATLAB's.
+- With `wc` and `Ms`, a PIDF takes about a second. Without `wc`, a PI takes less than a second and a PIDF a few seconds. A plant with several light resonances, or a very sharp one (a damping ratio of 0.001, say), can take 10 seconds or more, and up to about a minute with a limit on the noise, above all if there is no design and the error has to say which limit works.
 
 # References
 
@@ -572,3 +669,6 @@ MATLAB's `pidtune()` uses a different method, described in US patents 8,467,888 
 12. Šekara, T. B. & Mataušek, M. R. (2012). [PID controller tuning based on the classification of stable, integrating and unstable processes in a parameter plane](https://cdn.intechopen.com/pdfs/37947/InTech-Pid_controller_tuning_based_on_the_classification_of_stable_integrating_and_unstable_processes_in_a_parameter_plane.pdf). Chapter 6 of *Frontiers in Advanced Control Systems*, InTech.
 13. Soltesz, K., Grimholt, C. & Skogestad, S. (2017). [Simultaneous design of proportional–integral–derivative controller and measurement filter by optimisation](https://lup.lub.lu.se/search/files/16435311/soltesz16.pdf). *IET Control Theory & Applications* 11(3), 341–348. [doi:10.1049/iet-cta.2016.0297](https://doi.org/10.1049/iet-cta.2016.0297)
 14. Romero Segovia, V., Hägglund, T. & Åström, K. J. (2014). [Design of measurement noise filters for PID control](https://skoge.folk.ntnu.no/prost/proceedings/ifac2014/media/files/1486.pdf). *IFAC Proceedings Volumes* 47(3), 8359–8364. [doi:10.3182/20140824-6-ZA-1003.01486](https://doi.org/10.3182/20140824-6-ZA-1003.01486)
+15. Karimi, A., Garcia, D. & Longchamp, R. (2002). PID controller design using Bode's integrals. *Proceedings of the American Control Conference*, 5007–5012. [doi:10.1109/ACC.2002.1025459](https://doi.org/10.1109/ACC.2002.1025459)
+16. Karimi, A., Kunze, M. & Longchamp, R. (2007). Robust controller design by linear programming with application to a double-axis positioning system. *Control Engineering Practice* 15(2), 197–208. [doi:10.1016/j.conengprac.2006.06.002](https://doi.org/10.1016/j.conengprac.2006.06.002)
+17. Gulgonul, S. (2025). IAE optimized PID tuning with phase margin and crossover frequency constraints. [arXiv:2506.00923](https://arxiv.org/abs/2506.00923)

@@ -31,7 +31,7 @@ With `--pidf`, allow up to 45 minutes with 6 jobs on an M-series Mac.
 
 ## Comparing the search with a separate one
 
-`random_plants.py` compares the search with a limit on the noise with a separate one, on random plants with random limits. The separate search starts from random points and varies all the gains freely. The method note shows the results [for `Mn`](../docs/pid-tuning.md#comparison-with-a-separate-search) and [for `noise` and `H2`](../docs/pid-tuning.md#comparison-with-a-separate-search-1).
+`random_plants.py` compares the search with a limit on the noise with a separate one, on random plants with random limits. The separate search starts from random points and varies all the gains freely. The method note shows the results [for `Mn`](../docs/pid-tuning.md#comparison-with-a-separate-search-1) and [for `noise` and `H2`](../docs/pid-tuning.md#comparison-with-a-separate-search-2).
 
 In `python/rtcbook`, run
 
@@ -47,6 +47,18 @@ Options:
 - `--first 1000` starts from another random seed. The default is 7000, which gives the plants of the note.
 - `--jobs 4` sets the number of processes that run at the same time.
 - `--save results.json` writes every result to a file.
+
+## Comparing the search at a given crossover
+
+`given_crossover.py` does the same for `pidtune()` with `wc` and `Ms`: random plants, types, crossovers, limits and margins, some with a program. [The method note](../docs/pid-tuning.md#comparison-with-a-separate-search) shows the result.
+
+In `python/rtcbook`, run
+
+```
+uv run python validation/given_crossover.py --count 480
+```
+
+It has the options `--count`, `--first`, `--jobs` and `--save` too. The defaults are 240 problems from the seed 1000.
 
 ## Comparing the two filters
 

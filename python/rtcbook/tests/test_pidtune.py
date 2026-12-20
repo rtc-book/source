@@ -34,8 +34,8 @@ def test_pidf_places_the_integral_zero_and_filter_pole_by_ratio(position_loop):
     assert poles == pytest.approx([-2.7 * 50.0, 0.0], abs=1e-9)
 
 
-def test_matches_matlab_8_5_design_rise_time_and_initial_effort(position_loop):
-    # MATLAB's pidtune for 8.5 crosses over at 50 rad/s with a 64.5 degree
+def test_rise_time_and_initial_effort_of_the_design_in_8_5(position_loop):
+    # The design printed in 8.5 crosses over at 50 rad/s with a 64.5 degree
     # margin and its filter pole at 135.3 rad/s; its step response has a
     # 25.9 ms rise time and u(0+) = 18.8 V per rad of reference.
     C = pidtune(position_loop, "PIDF", 50.0, 64.5, filter_ratio=135.3 / 50.0)
