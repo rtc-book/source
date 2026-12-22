@@ -188,13 +188,14 @@ C = rtcbook.pidtune(GP, "PIDF", T=0.005, noise=6, filter="measurement")  # load 
 `rtcbook.simc()` and `rtcbook.amigo()` tune by two published rules, Skogestad's SIMC and Åström and Hägglund's AMIGO. Each reduces the plant to the simple model its rule assumes, by the rule's own procedure, applies the formulas, and checks the result on the full plant. They return the same kind of result as `pidtune`, so you can compare the designs:
 
 ```python
-C = rtcbook.simc(GP, "PIDF", T=0.005)                 # tau_c = theta: fast, Ms 1.93
-C = rtcbook.simc(GP, "PIDF", tau_c=0.0082, T=0.005)   # slower and more robust
+C = rtcbook.simc(GP, "PIDF", T=0.005)                 # tau_c = theta: fast, Ms 2.32, so it warns
+C = rtcbook.simc(GP, "PIDF", tau_c=0.00625, T=0.005)  # twice theta: slower, Ms 1.76
 C = rtcbook.amigo(GP, "PIDF", T=0.005)                # no knob: Ms 1.65
 print(C.model)                                        # the model the rule used
 ```
 
-- Give a delay of the plant as `delay=`, not with `control.pade`: the rules would count a Padé factor as a lag and a zero.
+- Give a delay of the plant as `delay=`, not with `control.pade`: the rules would count a Padé factor as a lag and a zero, and they warn if they see one.
+- `C.Ms` is the peak of the sensitivity in the report. Part 5's table gives the program's own peaks, which are a little higher.
 - Both refuse plants their rules don't cover, such as unstable ones. The error suggests `pidtune`.
 - [Part 5 of the method note](https://github.com/rtc-book/source/blob/main/python/rtcbook/docs/pid-tuning.md#part-5-simc-and-amigo) gives the formulas, the reductions and how the rules compare with `pidtune`.
 

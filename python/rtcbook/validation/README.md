@@ -87,8 +87,8 @@ uv run python validation/rules.py
 Options:
 
 - `--every 10` tries only every tenth process.
-- `--sweep` also varies SIMC's `tau_c` from θ/2 to 3θ on four of the processes and the course's motor, and compares each design with the least load error at its own peaks. It also computes the least load error at peaks of 1.2 to 2 and above, for a plot of the trade-off.
+- `--sweep` also varies SIMC's `tau_c` from θ/2 to 3θ on four of the processes and the course's motor, and compares each design with the least load error at its own peaks. For the motor's PIDFs it also holds the random noise (`noise`) and the kind of filter to the design's, because `pidtune`'s PIDF otherwise ties its filter to the crossover. It also computes the least load error at peaks of 1.2 to 2 and above, for a plot of the trade-off.
 - `--jobs 4` sets the number of processes that run at the same time.
 - `--save results.json` writes every result to a file.
 
-Where a rule's design has peaks above 2, the highest limit `pidtune` takes, the script calls `rtcbook.tuning.optimal.least_error` directly, and the saved result says so. With `--sweep`, allow about 20 minutes with 4 jobs on an M-series Mac.
+Where a rule's design has peaks above 2, the highest limit `pidtune` takes, the script calls `rtcbook.tuning.optimal.least_error` directly, and the saved result says so. With `--sweep`, allow about 5 minutes with 4 jobs on an M-series Mac.

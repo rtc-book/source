@@ -678,7 +678,7 @@ Model: k 1, theta 0.1, tau1 1.1 (Skogestad's half rule; the rule assumes this mo
 Load error (IAE) 0.1455, crossover 4.251 rad/s, phase margin 46.5°, Ms 1.56, Mt 1.28, stable
 ```
 
-- **Give a delay as `delay`**, not as a Padé approximation inside `P`. The rules reduce the plant by its poles and zeros, and they would count a Padé factor as a lag and a zero. If `P` has zeros in the right half plane that mirror some of its poles, as a Padé factor does, `simc` warns and suggests `delay`.
+- **Give a delay as `delay`**, not as a Padé approximation inside `P`. The rules reduce the plant by its poles and zeros, and they would count a Padé factor as a lag and a zero. If `P` has zeros in the right half plane that mirror some of its poles, as a Padé factor does, both functions warn and suggest `delay`.
 - **The checks use the full plant**: `P` with a Padé approximation of order 8 of `delay` and, with `T`, the program. So the report says what the rule's design does on your plant, not on its model.
 - **Both refuse** plants outside their rules: unstable poles, more than two integrators (one for AMIGO), complex poles or zeros for SIMC, and a step response that isn't essentially monotone for AMIGO. The error suggests `pidtune`, which designs for any of them.
 
@@ -686,7 +686,7 @@ Load error (IAE) 0.1455, crossover 4.251 rad/s, phase margin 46.5°, Ms 1.56, Mt
 
 Each rule assumes a model with a gain, a delay and one or two lags. Each source also says how to get that model from a plant, and the rule is only as good as that step. So the functions take the full plant and reduce it by the source's own procedure. The reductions are public, so that a model can be checked against a textbook:
 
-- **`rtcbook.tuning.half_rule(P, order, tau_c=None, delay=0, T=None)`** is Skogestad's half rule [18, eqs. 10–12]. It keeps the largest lags, one for a PI and two for a PID, and counts an integrator as a lag that is always kept. Half of the largest lag that is left out goes to the delay θ and half to the smallest lag kept. The smaller lags, the delay, half a sample period, and the zeros in the right half plane add to θ. A zero in the left half plane is first cancelled against a nearby lag by rules T1 to T3 [18, eq. 11], with τc in place of θ, as Skogestad and Grimholt corrected them [19, eq. 5.15].
+- **`rtcbook.tuning.half_rule(P, order, tau_c=None, delay=0, T=None)`** is Skogestad's half rule [18, eqs. 10–12]. It keeps the largest lags, one for a PI and two for a PID, and counts an integrator as a lag that is always kept. Half of the largest lag that is left out goes to the delay θ and half to the smallest lag kept. The smaller lags, the delay, half a sample period, and the zeros in the right half plane add to θ. A zero in the left half plane is first cancelled against a nearby lag by rules T1 to T3 [18, eq. 12], with τc in place of θ, as Skogestad and Grimholt corrected them [19, eq. 5.15].
 - **`rtcbook.tuning.step_model(P, delay=0, T=None)`** is the 63% rule on the step response [21, section 2.7]. L is where the steepest tangent crosses the starting level, and L + T is when the response reaches 63% of its final value. An integrating plant gets Kv, the steepest slope, and L, where that tangent crosses zero. The response is computed exactly with the matrix exponential, so a delay only shifts it. The model also has α, the monotonicity index of eq. 7.1 [21], for which AMIGO's rules hold if it is at least 0.8.
 
 The reduction matters. SIMC's PI on 1/(s + 1)⁴ has Ms 1.46 with the half rule's model (θ 2.5, τ1 1.5), and 1.99 with the 63% rule's (L 1.43, T 2.93). The 63% rule puts less of the plant into the delay, so the rule is bolder than it should be.
@@ -710,12 +710,13 @@ They are converted to the package's parallel form [18, eqs. 35–38]: Kp = Kc (�
 
 - **`tau_c`** is in seconds, as published. The default is θ, which Skogestad calls tight control [18, eq. 28]. A larger `tau_c` gives a slower loop that is more robust and less noisy: `tau_c=2 * C.model.theta` doubles it.
 - **A PID** comes from the model of second order. Skogestad advises derivative action only if τ2 is above θ, roughly [18, section 6.6], but his own Table 4 has PIDs with τ2 ≤ θ, so the rule gives a PID whenever one is asked for, and the report notes when τ2 ≤ θ. A model with one lag has τD = 0, so a PID becomes a PI, with a warning.
+- **A large τ2.** If τ2 is above 4 (τc + θ), a PID uses the double-integrating rule instead, with k'' = k/(τ1 τ2), or k'/τ2 for an integrating model, as Grimholt and Skogestad recommend [20, p. 45, footnote 4]. The second-order rule then has τI = 4 (τc + θ), shorter than both lags, and a Ki that is far too low. There is no jump at the switch: at τ2 = 4 (τc + θ) both rules give the same controller. The course's motor is such a plant: its lag of 2 s is hundreds of times θ.
 - **iSIMC** (`improved=True`) adds θ/3 to τ1 for a PI, and to τD for a PID [20, eqs. 15–17 and 26–28]. A plant with one lag then gets a PID with τD = θ/3. On a pure delay, iSIMC's PID has no derivative part in parallel form: it is the PI Ki (θ/3 + 1/s), and comes back as one. It is off by default, because the paper itself calls the original rule the better choice for most of industry [20].
-- **The tests** reproduce Table 4 of [18] (20 rows), the special cases of its Table 3, and Tables 2 to 4 of [20], with Ms computed on the full plants: the gains within 1% and Ms within 0.01.
+- **The tests** reproduce Table 4 of [18] (20 rows, plus 4 whose printed settings or Ms differ from what the rule gives, tested at the rule's values), the special cases of its Table 3, and Tables 2 to 4 of [20], with Ms computed on the full plants: the gains within 1% and Ms within 0.01.
 
 ## AMIGO
 
-AMIGO's rules were fitted to the designs that maximize the integral gain under a robustness limit (MIGO), over a batch of 134 plants, at a combined sensitivity of M = 1.4 [21, ch. 7]. That limit is stricter than Ms = Mt = 1.4, and the designs land at Ms of about 1.2 to 1.5. The gains are K, Ti and Td of the parallel form, so Kp = K, Ki = K/Ti and Kd = K Td.
+AMIGO's rules were fitted to the designs that maximize the integral gain under a robustness limit (MIGO), over a batch of 134 plants, at a combined sensitivity of M = 1.4 [21, ch. 7]. They were first published in [22] for a PI and [23] for a PID. The limit is stricter than Ms = Mt = 1.4. On the same batch, the package's AMIGO PIs land at Ms 1.2 to 1.5, and its PIDs at 1.3 to 1.8 (see below). The gains are K, Ti and Td of the parallel form, so Kp = K, Ki = K/Ti and Kd = K Td.
 
 - **PI:** eq. 7.5 on the first-order model, or eq. 7.6 on the integrating one. For τ = L/(L + T) below 0.1, eq. 7.5 makes Ti too long, and the function warns.
 - **PID, τ ≥ 0.3:** eq. 7.7, or eq. 7.8 on the integrating model. Eq. 7.8 is printed as K = 0.45/Kv, which has the wrong units; the limit of eq. 7.7 and Garpinger [5, eq. 4.12] give 0.45/(Kv L), which the package uses. For 0.3 < τ < 0.5, M can be up to 15% above its target [21, p. 235], and the function warns.
@@ -726,11 +727,13 @@ AMIGO's rules were fitted to the designs that maximize the integral gain under a
 
 ## What both do
 
-- **A PIDF** has the filter Tf = Td/N with N = 10, where Td = Kd/Kp of the rule without the filter. AMIGO's book allows N from 2 to 20 [21, p. 251], and Grimholt and Skogestad give a derivative-gain ratio of 5 to 10 [20]. `N` is an argument.
+- **A PIDF** has the filter Tf = Td/N with N = 10, where Td = Kd/Kp of the rule without the filter. AMIGO's book allows N from 2 to 20 [21, p. 251], and Grimholt and Skogestad give a derivative-gain ratio of 5 to 10 [20]. `N` is an argument, and must be more than 1.
   - **AMIGO's PIDF** has the filter on the measurement, `filter="measurement"`, which is the second-order filter of eq. 7.18 [21] exactly.
   - **SIMC's PIDF** has the filter on the derivative. Skogestad's series controller with the filter on the series lead is converted exactly: Kp = Kc (τI + τD − Tf)/τI, Ki = Kc/τI and Kd = Kc τD − Kp Tf.
   - **Why not SIMC's series τD.** Skogestad filters the series τD. On a lag-dominant plant like the motor, τD is the plant's 2 s lag, so τD/10 would be a 0.2 s filter, which makes the loop very slow. The parallel Td keeps the filter at the loop's speed, as AMIGO and the textbooks do.
-- **The filter's lag counts in the model.** Tf/2 is added to the delay and to the smallest lag kept, by the half rule, and the rule is solved again until Tf settles. AMIGO does this [21, p. 252]; for SIMC it is the same half rule applied to the filter. Without it, SIMC's PIDF on the motor at 5 ms has Ms 3.0, because Tf is then about θ.
+- **The filter's lag counts in the model.** Tf/2 is added to the delay and to the smallest lag kept, by the half rule, and the rule is solved again for the Tf that fits. AMIGO does this [21, p. 252]; for SIMC it is the same half rule applied to the filter. Without it, SIMC's PIDF on the motor at 5 ms has a peak of 3.0.
+  - **How Tf is found.** On a lag-dominant plant Td is many times the delay: about 14 L for AMIGO's eq. 7.15, and 4θ for SIMC's double-integrating rule. So Tf/2 feeds back into the delay with a gain of about 7/N or 2/N, and a plain iteration converges slowly or not at all. The package doubles Tf until the rule's Td/N falls below it, then uses Brent's method. If no Tf up to 2²⁰ times the first guess fits, it refuses and asks for a larger N.
+  - **When the filter sets the delay.** If Tf/2 is more than the plant's own delay, the report notes that a larger N gives a faster loop. If it makes the rule's delay more than 4 times the plant's own, the function warns. AMIGO's PIDF on the motor gets the note: its Tf/2 is 1.9 times the 2.5 ms of the hold. With N = 20 its Ki is 7 times larger, at Ms 1.47 instead of 1.65.
 - **`T`** adds half a sample to the delay of the model, as the half rule does for a sample period [18]. The checks then analyze the program, as `pidtune` does, and a `"PID"` with `T` is refused.
 - **The global checks always run.** An unstable closed loop raises an error that gives the rule's gains. A peak above 2 warns, and a program less robust than the design is noted, as with `pidtune`.
 
@@ -741,24 +744,25 @@ The motor of `rtcbook.parameters("T1a")` with a program at T = 5 ms. Ms is the h
 | | Kp | Ki | Kd | Crossover (rad/s) | Ms | Load error | mV per count |
 |---|---|---|---|---|---|---|---|
 | `pidtune(P, "PIDF", T=0.005)` | 0.754 | 8.00 | 0.104 | 38.8 | 1.40 | 0.234 | 31 |
-| `simc(P, "PIDF", T=0.005)` | 9.80 | 4.68 | 0.287 | 117 | 1.98 | 0.213 | 183 |
-| `simc(P, "PIDF", tau_c=0.0082, T=0.005)`, twice the θ above | 3.78 | 1.79 | 0.177 | 72.5 | 1.65 | 0.559 | 82 |
+| `simc(P, "PIDF", T=0.005)` | 32.8 | 673 | 0.379 | 166 | 2.35 | 0.00149 | 416 |
+| `simc(P, "PIDF", tau_c=0.00625, T=0.005)`, twice the θ above | 13.6 | 179 | 0.244 | 107 | 1.77 | 0.0056 | 211 |
 | `amigo(P, "PIDF", T=0.005)` | 1.05 | 8.78 | 0.101 | 37.5 | 1.66 | 0.163 | 22 |
 
-- **SIMC's τc = θ** is tight control, and it ignores the encoder: one count moves its output by 0.18 V. Twice that τc gives 82 mV and Ms 1.65, but 2.6 times the load error, because Ki = Kc/τI falls with the square of τc + θ on an integrating plant.
+- **SIMC's τc = θ** is tight control. With the double-integrating rule, its load error is a 157th of `pidtune`'s, at a peak of 2.35, so it warns. It ignores the encoder: one count moves its output by 0.42 V. Twice that τc gives a peak of 1.77 and 0.21 V per count, with 3.8 times the load error, because Ki = Kc/τI falls with the cube of τc + θ for a double integrator.
+- **`pidtune`'s design** has the lowest peak, because its default limits the peaks to 1.4, and its filter pole sits at 3 times the crossover. At SIMC's peak and noise, `pidtune` does better than SIMC (below).
 - **AMIGO's design** is close to `pidtune`'s at a higher peak, 1.66, which is a little above the 15% over 1.4 that the book reports for the rule over its batch. The motor isn't in that batch.
 
 ## How they compare with the least load error
 
-`validation/rules.py` tunes the 134 processes of Garpinger's batch [11] by each rule, as PI and PID, and judges every design with the process's exact delay. Its load error is compared with the least that any design of that type can have with the same peaks, the higher of the design's Ms and Mt, which `pidtune(L, kind, Ms=...)` finds. The script writes out the processes itself and uses no numbers from the report.
+`validation/rules.py` tunes the 134 processes of Garpinger's batch [11] by each rule, as PI and PID, and judges every design with the process's exact delay. Its load error is compared with the least that any design of that type can have with the same peaks, the higher of the design's Ms and Mt, which `pidtune(L, kind, Ms=...)` finds. An optimum found with a Padé approximation of order 6 is kept if its exact peaks are within 0.5% of the limit, which favors it slightly. The script writes out the processes itself and uses no numbers from the report.
 
 | Rule | Designed | Ms | Load error over the least at the same peaks: median | worst |
 |---|---|---|---|---|
 | SIMC PI | 124 | 1.39–1.94 | 1.07 | 1.76 |
 | iSIMC PI | 124 | 1.38–1.94 | 1.04 | 1.80 |
 | AMIGO PI | 134 | 1.21–1.49 | 1.01 | 1.54 |
-| SIMC PID | 124 | 1.39–1.90 | 1.71 | 61 |
-| iSIMC PID | 124 | 1.36–1.93 | 1.75 | 61 |
+| SIMC PID | 124 | 1.39–2.35 | 1.71 | 3.4 |
+| iSIMC PID | 124 | 1.36–2.35 | 1.75 | 3.0 |
 | AMIGO PID | 134 | 1.30–1.83 | 1.20 | 5.2 |
 
 The medians by family, for the same comparison:
@@ -768,23 +772,24 @@ The medians by family, for the same comparison:
 | SIMC PI | 1.29 | 1.02 | 1.08 | 1.22 | 1.05 | 1.05 | 1.03 | 1.08 | – |
 | iSIMC PI | 1.16 | 1.02 | 1.11 | 1.00 | 1.04 | 1.05 | 1.07 | 1.02 | – |
 | AMIGO PI | 1.00 | 1.00 | 1.00 | 1.02 | 1.00 | 1.25 | 1.01 | 1.01 | 1.02 |
-| SIMC PID | 1.63 | 1.43 | 1.96 | 1.62 | 1.41 | 2.31 | 2.28 | 1.13 | – |
-| iSIMC PID | 1.33 | 1.25 | 1.86 | 1.34 | 1.43 | 1.78 | 2.28 | 1.18 | – |
+| SIMC PID | 1.63 | 1.43 | 1.96 | 1.62 | 1.41 | 1.80 | 1.78 | 1.13 | – |
+| iSIMC PID | 1.33 | 1.25 | 1.86 | 1.34 | 1.43 | 1.77 | 1.82 | 1.18 | – |
 | AMIGO PID | 1.10 | 1.08 | 1.62 | 1.17 | 1.13 | 1.64 | 1.17 | 1.16 | 3.46 |
 
 - **For a PI, the rules come close to the best** a PI with the same robustness can do: the median is within 7% for all three. AMIGO is closest, as it should be: its rules were fitted to designs that maximize the integral gain under a limit on robustness [10], and for a PI that is nearly the same as the least load error.
-- **For a PID, they leave much on the table.** The median SIMC PID has 1.7 times the least load error at its own peaks. The worst cases are lag-dominant plants, P2 with T = 100 to 500 and P7 with L1 = 0.01. There SIMC's τI = 4 (τc + θ) keeps Ki about 70 times below the optimum's at the same peaks, on purpose: Skogestad chose it to give an integrating plant a damping ratio of 1, without slow oscillations [18, eqs. 20–22], not the least load error. For plants with one lag, SIMC's PID is a PI (τD = 0), so it has a PI's load error.
-- **AMIGO's PID on P9** (complex poles) uses eq. 7.7, as the function warns, and is 3.5 times the optimum. SIMC refuses those ten plants.
+- **For a PID, they leave much on the table.** The median SIMC PID has 1.7 times the least load error at its own peaks. The worst, 3.4 times, are on P1 with T = 8 to 50: a plant with one lag gets SIMC's PI (τD = 0), which is compared here with the best PID.
+- **The double-integrating rule matters.** On lag-dominant plants, P2 with T = 100 to 500 and P7 with L1 = 0.01, SIMC's PIDs are 1.78 times the optimum. With Table 1's second-order rule alone they would be 13 to 61 times, because τI = 4 (τc + θ) is far shorter than both lags and Ki is then about 70 times below the optimum's. That is why the package applies Grimholt and Skogestad's switch [20, p. 45, footnote 4].
+- **AMIGO's PID on P9** (complex poles) uses eq. 7.7, as the function warns, and is 3.5 times the optimum (5.2 at worst). SIMC refuses those ten plants.
 - **No design of a rule has less load error than the optimum** at its own peaks: the smallest ratio is 1.000. So the search finds the optimum here too, and this is a check of it as well.
-- For 3 of the 744 optima (P2 with T = 0.02, PID), the peaks with the exact delay are more than 0.5% over the limit even with a Padé approximation of order 12.
+- For 3 of the 764 optima (P2 with T = 0.02, PID), the peaks with the exact delay are more than 0.5% over the limit even with a Padé approximation of order 12.
 - The whole batch takes about 4 minutes with 4 jobs on an M-series Mac.
 
 **The trade-off of τc.** With `--sweep`, the script varies τc from θ/2 to 3θ on four processes and the motor, and compares each design with the optimum at its own peaks:
 
 - For a PI on e^(−s)/(s + 1) (P1, T = 1), SIMC is within 1% of the optimum for τc ≥ θ, and within 7% at θ/2.
 - For a PI on e^(−s)/(10s + 1), it is 1.5 to 1.8 times the optimum, for every τc. SIMC's τI is 6 to 10 there, and the optimum's about half of that.
-- For a PID on 1/(s + 1)⁴ (P4), SIMC is 1.4 to 1.8 times the optimum, iSIMC 1.34, and AMIGO 1.63.
-- On the motor at 5 ms, SIMC's PIDF is 25 to 82 times the optimum at the same peaks, and AMIGO's 10 times. The motor is an integrator with a long lag, the case where SIMC's τI costs most. AMIGO's SOTD rule does better because its Ki doesn't follow τI = 4 (τc + θ), but it too was fitted on a batch without such plants.
+- For a PID on 1/(s + 1)⁴ (P4), SIMC is 1.55 to 1.8 times the optimum, iSIMC 1.34, and AMIGO 1.63.
+- **On the motor at 5 ms**, the PIDFs are compared at the same peak and also at the same random noise (`noise`), with the same kind of filter. Without that, a rule's faster filter would beat `pidtune`'s PIDF, whose filter pole is tied to 3 times the crossover. SIMC is then 1.5 to 2.0 times the optimum, and AMIGO 1.70 times.
 
 The saved results, with the frontier of the least load error at peaks of 1.2 to 2 and above for each swept plant, are for the paper's figures.
 
@@ -821,3 +826,5 @@ The saved results, with the frontier of the least load error at peaks of 1.2 to 
 19. Skogestad, S. & Grimholt, C. (2012). The SIMC method for smooth PID controller tuning. Chapter 5 of *PID Control in the Third Millennium*, Springer, 147–175. [doi:10.1007/978-1-4471-2425-2_5](https://doi.org/10.1007/978-1-4471-2425-2_5)
 20. Grimholt, C. & Skogestad, S. (2018). Optimal PI and PID control of first-order plus delay processes and evaluation of the original and improved SIMC rules. *Journal of Process Control* 70, 36–46. [doi:10.1016/j.jprocont.2018.06.011](https://doi.org/10.1016/j.jprocont.2018.06.011)
 21. Åström, K. J. & Hägglund, T. (2006). *Advanced PID Control*. ISA, Research Triangle Park, NC.
+22. Hägglund, T. & Åström, K. J. (2002). Revisiting the Ziegler–Nichols tuning rules for PI control. *Asian Journal of Control* 4(4), 364–380. [doi:10.1111/j.1934-6093.2002.tb00076.x](https://doi.org/10.1111/j.1934-6093.2002.tb00076.x)
+23. Åström, K. J. & Hägglund, T. (2004). Revisiting the Ziegler–Nichols step response method for PID control. *Journal of Process Control* 14(6), 635–650. [doi:10.1016/j.jprocont.2004.01.002](https://doi.org/10.1016/j.jprocont.2004.01.002)

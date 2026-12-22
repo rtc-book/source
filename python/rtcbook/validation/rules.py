@@ -22,7 +22,7 @@ from published_optima import denominator, exact_load_error, process
 from rtcbook import amigo, parameters, pidtune, simc
 from rtcbook.tuning.margins import as_tf, check_loop
 from rtcbook.tuning.noise import Program, hold_delay
-from rtcbook.tuning.optimal import least_error, load_error
+from rtcbook.tuning.optimal import RandomNoise, least_error, load_error
 
 KINDS = ("PI", "PID")
 RULES = ("SIMC", "iSIMC", "AMIGO")
@@ -150,11 +150,18 @@ def sweep_one(job):
             check = check_loop(C, Program(P, T).plant(wc), wc)
             return check.Ms, check.Mt, load_error(C, as_tf(held, wc))
 
-        def best(limit):
+        def best(limit, design=None):
+            """The least load error at the limit: with a design, at its random
+            noise and with its kind of filter, as a PIDF's filter is otherwise
+            tied to the crossover (filter_ratio = 3)."""
+            program = Program(P, T)
+            filter = design.filter if design is not None else "derivative"
             if limit <= HIGHEST:
-                C = pidtune(P, kind, T=T, Ms=limit)
+                noise = {} if design is None else {"noise": design.noise, "filter": filter}
+                C = pidtune(P, kind, T=T, Ms=limit, **noise)
             else:
-                C = least_error(as_tf(held, 40.0), kind.lower(), limit, program=Program(P, T))
+                random = None if design is None else RandomNoise(design.noise, program)
+                C = least_error(as_tf(held, 40.0), kind.lower(), limit, random=random, program=program, filter=filter)
             return C and (*measure(C), C.Kp, C.Ki, C.Kd, C.Tf)
     else:
         family, params = name
@@ -165,14 +172,15 @@ def sweep_one(job):
         def measure(C):
             return (*peaks(num, den, delay, C), exact_load_error(num, den, lags, delay, C))
 
-        def best(limit):
+        def best(limit, design=None):
             found = optimum(num, den, lags, delay, kind, limit)
             return None if "error" in found else (found["Ms"], found["Mt"], found["iae"], *found["gains"])
 
-    def same(point):
-        """The least load error at the point's own peak."""
+    def same(point, design):
+        """The least load error at the point's own peak, and for the motor at
+        the design's own random noise."""
         try:
-            return best(round(max(point[:2]), 4))
+            return best(round(max(point[:2]), 4), design if name == "motor" else None)
         except ValueError:
             return None
 
@@ -184,8 +192,8 @@ def sweep_one(job):
             try:
                 C = simc(P, kind, ratio * theta, T=T, delay=delay)
                 point = measure(C)
-                simc_points.append({"ratio": ratio, "tau_c": ratio * theta, "point": point,
-                                    "gains": (C.Kp, C.Ki, C.Kd, C.Tf), "least_same": same(point)})
+                simc_points.append({"ratio": ratio, "tau_c": ratio * theta, "point": point, "noise": C.noise,
+                                    "gains": (C.Kp, C.Ki, C.Kd, C.Tf), "least_same": same(point, C)})
             except ValueError as error:
                 simc_points.append({"ratio": ratio, "tau_c": ratio * theta, "refused": str(error)})
         points = {}
@@ -193,7 +201,8 @@ def sweep_one(job):
             try:
                 C = amigo(P, kind, T=T, delay=delay) if rule == "AMIGO" else simc(P, kind, T=T, delay=delay, improved=True)
                 point = measure(C)
-                points[rule] = {"point": point, "gains": (C.Kp, C.Ki, C.Kd, C.Tf), "least_same": same(point)}
+                points[rule] = {"point": point, "noise": C.noise, "filter": C.filter, "gains": (C.Kp, C.Ki, C.Kd, C.Tf),
+                                "least_same": same(point, C)}
             except ValueError as error:
                 points[rule] = {"refused": str(error)}
     highest = max((max(p["point"][:2]) for p in simc_points if "point" in p), default=HIGHEST)
@@ -254,7 +263,8 @@ def report(results):
 
 
 def report_sweep(sweep):
-    print("\nThe sweep of tau_c: (peak, load error) for SIMC, and the least load error at the same peak")
+    print("\nThe sweep of tau_c: (peak, load error) for SIMC, and the least load error at the same peak "
+          "(for the motor's PIDFs, also at the same random noise and with the same kind of filter)")
     for s in sweep:
         print(f"{s['plant']} {s['kind']}, theta {s['theta']:.4g}")
         def line(name, p):
