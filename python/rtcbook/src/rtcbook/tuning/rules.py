@@ -257,7 +257,8 @@ def _formulas(form: str, kind: str, improved: bool) -> str:
         text = "Kc = 1/(k' (tau_c + theta)), tau_I = 4 (tau_c + theta)"
         return text if kind == "pi" else text + f", tau_D = {'tau2' if form != 'integrating' else '0'}{extra}"
     if kind == "pi":
-        return f"Kc = (tau1{extra})/(k (tau_c + theta)), tau_I = min(tau1{extra}, 4 (tau_c + theta))"
+        lag = f"(tau1{extra})" if extra else "tau1"
+        return f"Kc = {lag}/(k (tau_c + theta)), tau_I = min(tau1{extra}, 4 (tau_c + theta))"
     tau2 = "tau2" if form == "second order" else "0"
     return f"Kc = tau1/(k (tau_c + theta)), tau_I = min(tau1, 4 (tau_c + theta)), tau_D = {tau2}{extra}"
 
