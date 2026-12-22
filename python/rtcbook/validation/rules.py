@@ -81,22 +81,24 @@ def optimum(num, den, lags, delay, kind, limit):
     """The least load error at peaks of at most ``limit``, judged with the
     exact delay: pidtune with a Padé order of 6, then 12 if the exact peaks
     are over the limit, and then with the limit it is asked for lowered by
-    the excess until they are not; above 2, least_error itself."""
+    the excess until they are not; above 2, least_error itself. An error
+    gives the attempt that failed, without the values of earlier ones."""
     out = {"limit": limit}
     asked, order = limit, 6
     for _ in range(ATTEMPTS):
         plant = pade(num, den, delay, order)
+        failed = {"limit": limit, "order": order, "asked": asked, "direct": asked > HIGHEST}
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
             try:
                 if asked > HIGHEST:
                     C = least_error(plant, kind.lower(), asked)
                     if C is None:
-                        return {**out, "direct": True, "error": "no design"}
+                        return {**failed, "error": "no design"}
                 else:
                     C = pidtune(plant, kind, Ms=asked)
             except ValueError as error:
-                return {**out, "direct": asked > HIGHEST, "error": str(error)}
+                return {**failed, "error": str(error)}
         Ms, Mt = peaks(num, den, delay, C)
         out.update(order=order, asked=asked, direct=asked > HIGHEST, kind=C.kind, gains=(C.Kp, C.Ki, C.Kd), Ms=Ms, Mt=Mt)
         excess = max(Ms, Mt) / limit
@@ -266,11 +268,14 @@ def report(results):
     direct = sum(r[rule]["optimum"]["direct"] for r in results for rule in RULES if "optimum" in r.get(rule, {}))
     optima = [(r["family"], r["parameters"], r["kind"], rule, r[rule]["optimum"]) for r in results for rule in RULES
               if "Ms" in r.get(rule, {}).get("optimum", {})]
+    failed = [(r["family"], r["parameters"], r["kind"], rule, r[rule]["optimum"]["error"]) for r in results
+              for rule in RULES if "error" in r.get(rule, {}).get("optimum", {})]
     over = [o[:4] for o in optima if max(o[4]["Ms"], o[4]["Mt"]) > OVER * o[4]["limit"]]
     lowered = [(o[:4], round(o[4]["asked"] / o[4]["limit"], 4)) for o in optima if o[4]["asked"] < o[4]["limit"]]
     print(f"\nOptima above a peak of {HIGHEST:g}, from least_error directly: {direct}. Optima over their limit by more than "
           f"{100 * (OVER - 1):g}% with the exact delay: {len(over)} {over[:5] if over else ''}. Optima for which pidtune "
-          f"was asked for a lower limit: {len(lowered)} {lowered[:8] if lowered else ''}")
+          f"was asked for a lower limit: {len(lowered)} {lowered[:8] if lowered else ''}. Optima with no design: "
+          f"{len(failed)} {failed[:5] if failed else ''}")
 
 
 def report_sweep(sweep):

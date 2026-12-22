@@ -250,6 +250,8 @@ def test_pade_with_complex_roots_raises_and_suggests_delay():
     (ct.tf([[[1], [1]]], [[[1, 1], [1, 2]]]), "PI", {}, "single-input"),
     (E1, "PD", {}, "kind must be one of"),
     (E1, "PIDF", {"N": 0}, "N must be more than 1"),
+    (E1, "PIDF", {"N": 0.5}, "N must be more than 1, not 0.5"),
+    (E1, "PIDF", {"N": np.inf}, "N must be more than 1 and finite.*no filter"),
     (E1, "PI", {"tau_c": -1}, "tau_c must be"),
 ])
 def test_wrong_inputs(P, kind, options, message):
@@ -273,6 +275,29 @@ def test_no_delay_or_T_is_noted(rule):
     assert any(note.startswith("Neither delay nor T was given") for note in C.notes)
     assert not any("Neither delay" in note for note in quiet(rule, NO_DELAY, "PIDF", T=0.01).notes)
     assert not any("Neither delay" in note for note in quiet(rule, NO_DELAY, "PID", delay=0.01).notes)
+
+
+def test_no_delay_or_T_is_not_noted_when_tau_c_sets_the_speed():
+    # tau_c, not P's smallest lags, sets the crossover then.
+    for P in (1 / (s + 1), NO_DELAY):
+        assert not any("Neither delay" in note for note in quiet(simc, P, "PI", tau_c=0.3).notes)
+
+
+@pytest.mark.parametrize("P", [1 / ((s + 1) * (0.5 * s + 1)), "motor"])
+def test_simc_pidf_with_tau_c_and_no_theta(P, motor):
+    # theta is 0: the filter's lag is then all of the rule's delay. With tau_c given, the loop's speed is
+    # 1/(tau_c + theta), so the filter is weighed against tau_c + theta, not theta.
+    P = motor if P == "motor" else P
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        C = simc(P, "PIDF", tau_c=0.3)
+    assert C.Tf > 0 and C.stable
+
+
+def test_simc_filter_slower_than_tau_c_warns():
+    # Td = 0.5, and N = 1.1 gives Tf/2 = 0.23 s: about 5.5 times tau_c + theta = 0.05 s.
+    with pytest.warns(UserWarning, match=r"makes the rule's tau_c \+ theta"):
+        simc(1 / ((s + 1) * (0.5 * s + 1)), "PIDF", tau_c=0.05, N=1.1)
 
 
 def test_delay_of_a_zero_in_the_right_half_plane_is_not_noted():

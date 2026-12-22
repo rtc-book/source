@@ -31,6 +31,7 @@ STEP_RULE = "Åström and Hägglund's 63% rule"
 _INTEGRATORS = {"integrating": 1, "integrating with a lag": 1, "double integrating": 2}
 _LINK = 0.25  # roots closer than this, relative to their size, may be copies of one repeated root
 _SCATTER = 20.0  # m copies of a root scattered by less than this times eps^(1/m) are one root
+_SPREAD = 0.5  # copies of one root lie around their mean as a nearly regular polygon, with |sum d^2| / sum |d|^2 below this
 _REAL = 0.999  # a complex pair damped at least this much counts as two real roots
 _ITERATIONS = 50
 _NO_PID = ("Without zeros in P, no PID can stabilize it: the closed loop's characteristic polynomial lacks "
@@ -444,9 +445,13 @@ def _clustered(roots: np.ndarray) -> np.ndarray:
     A root of multiplicity m comes back as m copies scattered by about
     eps^(1/m) of its size: 1e-8 for a double root, 10% for m = 10. Roots
     linked by gaps of less than ``_LINK`` are candidates. A group of m that
-    scatters by less than ``_SCATTER`` eps^(1/m) is one root; otherwise its
-    widest gap is cut, and each part is tried again. So distinct roots a few
-    percent apart stay distinct."""
+    scatters by less than ``_SCATTER`` eps^(1/m) is one root if it also lies
+    around its mean as copies of one root do: to first order they are the
+    corners of a regular m-gon, so the sum of the squares of their offsets d
+    from the mean nearly cancels, |sum d^2| < ``_SPREAD`` sum |d|^2, for m
+    of 3 or more; for distinct real roots the two are equal. Otherwise the
+    group's widest gap is cut, and each part is tried again. So distinct
+    roots stay distinct unless they are as close as the copies of one."""
     roots = np.asarray(roots, dtype=complex)
     out = roots.copy()
     for group in _groups(roots):
@@ -490,7 +495,9 @@ def _cut(nodes: list[int], edges: list[tuple[float, int, int]], roots: np.ndarra
         z = roots[group]
         centre = np.mean(z)
         scatter = np.max(np.abs(z - centre)) / max(abs(centre), np.finfo(float).tiny)
-        if len(group) == 1 or scatter < _SCATTER * np.finfo(float).eps ** (1 / len(group)):
+        d = z - centre
+        polygon = len(group) < 3 or abs(np.sum(d**2)) < _SPREAD * np.sum(np.abs(d)**2)
+        if len(group) == 1 or (polygon and scatter < _SCATTER * np.finfo(float).eps ** (1 / len(group))):
             out.append(group)
             continue
         inside = [e for e in edges if e[1] in group]

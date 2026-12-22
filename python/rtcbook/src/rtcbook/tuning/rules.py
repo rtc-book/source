@@ -185,7 +185,10 @@ def simc(P, kind, tau_c=None, *, delay=0.0, T=None, improved=False, N=10.0) -> T
         Tf = _filter_lag(td, N)
         reduced = _filtered(plain, Tf)
         C = _simc_gains(ruled(reduced), "pidf", time(reduced), improved, Tf)
-        alert, note = _filter_share(Tf, plain.theta, N, "theta")
+        if tau_c is None:
+            alert, note = _filter_share(Tf, plain.theta, N, "theta", "the plant's own")
+        else:  # the loop's speed is 1/(tau_c + theta), and tau_c is positive
+            alert, note = _filter_share(Tf, tau_c + plain.theta, N, "tau_c + theta", "its value without the filter,")
         alerts += [alert] * bool(alert)
     model = ruled(reduced)
     switched = model.form != reduced.form
@@ -219,7 +222,8 @@ def simc(P, kind, tau_c=None, *, delay=0.0, T=None, improved=False, N=10.0) -> T
     if later:
         citation += f"; {REFERENCES['grimholt2018'].short}, " + ", and ".join(later)
     design, alerts = _finish("SIMC", kind, C, model, P, T, delay, 1 / (tc + model.theta), method, citation,
-                             tuple(REFERENCES[key] for key in keys), notes, alerts, "a larger tau_c")
+                             tuple(REFERENCES[key] for key in keys), notes, alerts, "a larger tau_c",
+                             fastest=tau_c is None)
     for alert in alerts:
         warnings.warn(f"simc: {alert}", UserWarning, stacklevel=2)
     return design
@@ -340,17 +344,19 @@ def _filter_lag(td, N: float) -> float:
                      "adds to it. Use a larger N, or ask for a PID")
 
 
-def _filter_share(Tf: float, own: float, N: float, name: str) -> tuple[str | None, str | None]:
-    """A warning, or a note, if the filter's lag ``Tf/2`` is large beside the
-    plant's own delay ``own`` in the rule's model."""
+def _filter_share(Tf: float, own: float, N: float, name: str, whose: str) -> tuple[str | None, str | None]:
+    """A warning, or a note, if the filter's lag ``Tf/2`` is large beside
+    ``own``, the time ``name`` that sets the loop's speed in the rule's model
+    without the filter: ``whose`` says what it is."""
     times = (own + Tf / 2) / own
     if times > _FILTER_SHARE:
-        return (f"with N = {N:g} the filter's lag Tf/2 = {Tf / 2:.3g} s makes the rule's {name} {times:.3g} times the "
-                f"plant's own {own:.3g} s, so the loop is much slower than the rule would make it. A larger N gives a "
+        return (f"with N = {N:g} the filter's lag Tf/2 = {Tf / 2:.3g} s makes the rule's {name} {times:.3g} times "
+                f"{whose} {own:.3g} s, so the loop is much slower than the rule would make it. A larger N gives a "
                 "faster loop"), None
     if Tf / 2 > own:
-        return None, (f"The filter's lag Tf/2 = {Tf / 2:.3g} s is more than the plant's own {name} of {own:.3g} s, so "
-                      "the filter slows the loop. A larger N gives a faster loop, with more noise from the measurement")
+        return None, (f"The filter's lag Tf/2 = {Tf / 2:.3g} s is more than the rule's {name}, {whose} {own:.3g} s, "
+                      "so the filter slows the loop. A larger N gives a faster loop, with more noise from the "
+                      "measurement")
     return None, None
 
 
@@ -372,11 +378,13 @@ def _looks_like_pade(P) -> str | None:
 
 
 def _finish(rule, requested, C, model, L, T, delay, scale, method, citation, references, notes, alerts,
-            remedy) -> tuple[TunedPID, list[str]]:
+            remedy, fastest=True) -> tuple[TunedPID, list[str]]:
     """Check the rule's controller ``C`` on the full plant and build the
     result: ``L`` times a Padé approximation of ``delay`` and, with ``T``, the
     delay of holding the output. ``scale`` is a guess at the crossover.
-    ``remedy`` is what besides a shorter T would make the loop more robust."""
+    ``remedy`` is what besides a shorter T would make the loop more robust.
+    ``fastest`` says the model's delay, not a choice of the user's, sets the
+    crossover."""
     G = _plant(L)
     if delay:
         G = G * ct.tf(*ct.pade(delay, _PADE_ORDER))
@@ -393,7 +401,7 @@ def _finish(rule, requested, C, model, L, T, delay, scale, method, citation, ref
                          f"Ki = {C.Ki:.4g}, Kd = {C.Kd:.4g}, Tf = {C.Tf:.4g}. Its model ({model}) leaves out too much "
                          f"of P. {try_}")
     alerts, notes = list(alerts), list(notes)
-    if not delay and not T and not _inverse_response(L):
+    if fastest and not delay and not T and not _inverse_response(L):
         notes.append(f"Neither delay nor T was given, so the model's delay, {model.delay:.3g} s, stands for P's "
                      f"smallest lags alone, and the crossover, {wc:.3g} rad/s, is as fast as they allow. If a program "
                      "runs C, give T: half a sample period adds to the delay")
@@ -575,7 +583,7 @@ def amigo(P, kind, *, delay=0.0, T=None, N=10.0) -> TunedPID:
             Tf = _filter_lag(td, N)
             model = _filtered(base, Tf)
             C = PID(*rule(model), Tf, "pidf", filter="measurement")
-            alert, note = _filter_share(Tf, base.delay, N, "L")
+            alert, note = _filter_share(Tf, base.delay, N, "L", "the plant's own")
             alerts += [alert] * bool(alert)
             notes += [note] * bool(note)
         if 0.3 < tau < 0.5 and not sotd:

@@ -93,6 +93,26 @@ def test_distinct_lags_a_few_percent_apart_stay_distinct():
     assert (model.theta, model.lags) == (approx(0.51, rel=1e-9), approx((1.49,), rel=1e-9))
 
 
+def test_close_distinct_lags_stay_distinct_in_a_group_of_any_size():
+    # Nine lags 0.8, 0.85, ..., 1.2 scatter by less than eps^(1/9) allows for nine copies of one root, but they are
+    # distinct. The half rule: tau1 = 1.2 + 1.15/2, theta = 1.15/2 + (0.8 + ... + 1.1).
+    P = 1
+    for tau in np.linspace(0.8, 1.2, 9):
+        P = P / (tau * s + 1)
+    model = half_rule(P, 1)
+    assert (model.theta, model.lags) == (approx(7.225, rel=1e-6), approx((1.775,), rel=1e-6))
+
+
+def test_repeated_root_beside_a_close_distinct_root():
+    # A triple root and a root 3% away are too wide for four copies of one. The group is cut, and the parts are
+    # tried again: the triple root is one, at its mean, and the other stays.
+    from rtcbook.tuning.models import _clustered
+    roots = [-1, -1, -1, -1 / 1.03]
+    z = _clustered(np.roots(np.poly(roots)))
+    for r in set(roots):
+        assert np.sum(np.abs(z - r) < 1e-7) == roots.count(r)
+
+
 def test_cycle_of_theta_takes_its_largest():
     # With theta for tau_c in rules T1 to T3 there is no consistent theta here. At 0.5, the zero 2 meets the lag 10
     # by rule T3 and leaves a lag of 0.5, and the zero 1 meets the lag 20 and leaves 1.5: lags 1.5, 0.5 and 0.2,
