@@ -83,6 +83,22 @@ def test_simc_reproduces_table_4(name, P, delay, kind, series, Ms):
     assert C.Ms == approx(Ms, abs=0.01)
 
 
+# Skogestad (2003), Table 4, the rows the note's section 5 finds misprinted: the rule's values, not the printed ones
+TABLE_4_MISPRINTS = [
+    ("E3", 2 * (15 * s + 1) / ((20 * s + 1) * (s + 1) * (0.1 * s + 1)**2), "PID", (6.667, 0.4, 0.15), 1.498, 1.47),
+    ("E5", 1 / ((s + 1) * (0.2 * s + 1) * (0.04 * s + 1) * (0.008 * s + 1)), "PID", (17.86, 0.224, 0.22), 1.827, 1.58),
+    ("E6", (0.17 * s + 1)**2 / (s * (s + 1)**2 * (0.028 * s + 1)), "PI", (0.420, 9.52), 1.742, 1.48),  # printed theta 1.69
+    ("E8", 1 / (s * (s + 1)**2), "PID", (1, 4, 1.5), 1.603, 1.79),  # printed Kc 1.5
+]
+
+
+@pytest.mark.parametrize("name, P, kind, series, Ms, printed", TABLE_4_MISPRINTS)
+def test_simc_avoids_table_4_misprints(name, P, kind, series, Ms, printed):
+    C = quiet(simc, P, kind)
+    assert (C.Kp, C.Ki, C.Kd) == parallel(*series)
+    assert C.Ms == approx(Ms, abs=0.01) and C.Ms != approx(printed, abs=0.01)
+
+
 def test_e12_with_tau_c_of_table_4():
     # The half rule has two consistent models for E12; tau_c = theta = 0.3 picks Table 4's.
     E12 = (6 * s + 1) * (3 * s + 1) / ((10 * s + 1) * (8 * s + 1) * (s + 1))
@@ -170,7 +186,10 @@ def test_filter_iteration_settles(motor):
     assert C.model.theta == approx(0.0025 + C.Tf / 2, rel=1e-9)
     unfiltered = _simc_gains(C.model, "pid", C.model.theta, False, 0.0)
     assert C.Tf == approx(unfiltered.Kd / unfiltered.Kp / 10, rel=1e-9)
-    assert 1.8 < program_peak(C, motor, 0.005) < 2.3
+    # The motor's tau2 is far above 4 (tau_c + theta), so the rule is the double integrator's, with Ms 1.96 for an exact
+    # delay (Table 3). The half of the filter's lag that the half rule adds to tau2 is lost in k'', and the program
+    # samples near the crossover, so the program's peak is higher.
+    assert C.model.form == "double integrating" and 2.2 < program_peak(C, motor, 0.005) < 2.5
 
 
 def test_pid_with_T_is_refused(motor):
@@ -182,6 +201,26 @@ def test_unstable_result_raises_with_the_gains():
     # Grimholt & Skogestad (2018): the iSIMC PID on an all-pass plant goes unstable.
     with pytest.raises(ValueError, match="unstable on the full plant: Kp ="):
         quiet(simc, (-s + 1) / (s + 1), "PID", improved=True)
+
+
+@pytest.mark.parametrize("P, delay, gain, series", [
+    (1 / (500 * s + 1)**2, 1, 1 / 500**2, (15625, 8, 8)),  # Garpinger's P2 with T = 500
+    (1 / (s * (10 * s + 1)), 0.1, 0.1, (62.5, 0.8, 0.8)),
+])
+@pytest.mark.parametrize("improved", [False, True])
+def test_simc_pid_on_a_large_tau2_uses_the_double_integrating_rule(P, delay, gain, series, improved):
+    # Grimholt & Skogestad (2018), footnote 4: if tau2 > 4 (tau_c + theta), use k'' = k/(tau1 tau2) and Table 1's rule
+    C = quiet(simc, P, "PID", delay=delay, improved=improved)
+    assert C.model.form == "double integrating" and C.model.gain == approx(gain)
+    assert (C.Kp, C.Ki, C.Kd) == parallel(*series)
+    assert "footnote 4" in C.citation and rules.REFERENCES["grimholt2018"] in C.references
+
+
+def test_double_integrating_rule_meets_the_second_order_rule_at_the_switch():
+    # At tau2 = 4 (tau_c + theta) both rules give the same controller, so the switch has no jump
+    second = _simc_gains(Model("second order", 1.0, 1.0, (20.0, 8.0)), "pid", 1.0, False, 0.0)
+    double = _simc_gains(Model("double integrating", 1 / 160, 1.0), "pid", 1.0, False, 0.0)
+    assert (double.Kp, double.Ki, double.Kd) == approx((second.Kp, second.Ki, second.Kd))
 
 
 # --- SIMC: what a user might give it ------------------------------------------
@@ -229,6 +268,40 @@ def test_exported():
 def test_docstring_examples():
     result = doctest.testmod(rules)
     assert result.failed == 0 and result.attempted > 0
+
+
+@pytest.mark.parametrize("tune", [simc, amigo])
+@pytest.mark.parametrize("N", [1, 0.5])
+def test_filter_no_faster_than_the_derivative_is_refused(tune, N):
+    with pytest.raises(ValueError, match="N must be"):
+        tune(1 / (s + 1)**4, "PIDF", N=N)
+
+
+def test_filter_found_where_plain_iteration_is_slow():
+    # SIMC's double-integrating rule has Td = 4 theta, so Tf/2 = 2 theta/N feeds back into theta with a gain of
+    # 2/2.05; the filter that fits makes theta = 1/(1 - 2/2.05) = 41 and Tf = 4 theta/N = 80
+    C = quiet(simc, 1 / s**2, "PIDF", delay=1, N=2.05)
+    assert (C.model.theta, C.Tf) == approx((41, 80))
+
+
+def test_filter_with_no_consistent_lag_is_refused():
+    # SIMC's double-integrating rule has Td = 2 (tau_c + theta) = 4 theta, so Tf/2 = 2 theta/N: with N = 2 theta grows forever
+    with pytest.raises(ValueError, match="larger N"):
+        simc(1 / s**2, "PIDF", delay=1, N=2)
+
+
+@pytest.mark.parametrize("tune, N", [(amigo, 6), (simc, 2.5)])
+def test_filter_that_sets_the_delay_warns(motor, tune, N):
+    with pytest.warns(UserWarning) as record:
+        tune(motor, "PIDF", T=0.005, N=N)
+    assert any("larger N" in str(w.message) for w in record)
+
+
+def test_filter_slower_than_the_delay_is_a_note(motor):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        C = amigo(motor, "PIDF", T=0.005)
+    assert any("larger N" in note for note in C.notes)
 
 
 # --- AMIGO: the formulas, with the book's rounded parameters ------------------
@@ -375,3 +448,13 @@ def test_amigo_wrong_inputs(P, kind, options):
 def test_amigo_state_space_gives_the_same_design():
     a, b = amigo(ct.ss(E4), "PI"), amigo(E4, "PI")
     assert (a.Kp, a.Ki) == (approx(b.Kp), approx(b.Ki))
+
+
+def test_amigo_warns_about_a_pade_factor():
+    with pytest.warns(UserWarning, match="delay="):
+        amigo(1 / ((s + 1) * (0.2 * s + 1)) * ct.tf(*ct.pade(0.05, 1)), "PID")
+
+
+def test_amigo_cites_the_papers_its_rules_come_from():
+    C = quiet(amigo, 1 / (s + 1)**4, "PI")
+    assert {rules.REFERENCES["hagglund2002"], rules.REFERENCES["astrom2004"]} <= set(C.references)

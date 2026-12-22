@@ -175,3 +175,10 @@ def test_integrator_with_a_jump_is_refused():
 def test_rule_errors_suggest_pidtune():
     with pytest.raises(ValueError, match="pidtune"):
         half_rule(1 / ((s + 1) * (s**2 + 0.2 * s + 1)), 1)
+
+
+def test_step_model_runs_on_numpy_1(monkeypatch):
+    # NumPy 1.x has no np.trapezoid
+    expected = step_model(1 / (s + 1)**4).alpha
+    monkeypatch.delattr(np, "trapezoid", raising=False)
+    assert step_model(1 / (s + 1)**4).alpha == approx(expected)

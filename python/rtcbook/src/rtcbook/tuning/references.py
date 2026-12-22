@@ -99,6 +99,14 @@ REFERENCES: dict[str, Reference] = {
         "Åström, K. J. & Hägglund, T.", 2006,
         "Advanced PID Control",
         "ISA, Research Triangle Park, NC", "https://www.isa.org/products/advanced-pid-control"),
+    "hagglund2002": Reference(
+        "Hägglund, T. & Åström, K. J.", 2002,
+        "Revisiting the Ziegler-Nichols tuning rules for PI control",
+        "Asian Journal of Control 4(4), 364-380", "https://doi.org/10.1111/j.1934-6093.2002.tb00076.x"),
+    "astrom2004": Reference(
+        "Åström, K. J. & Hägglund, T.", 2004,
+        "Revisiting the Ziegler-Nichols step response method for PID control",
+        "Journal of Process Control 14(6), 635-650", "https://doi.org/10.1016/j.jprocont.2004.01.002"),
     "skogestad2003": Reference(
         "Skogestad, S.", 2003,
         "Simple analytic rules for model reduction and PID controller tuning",

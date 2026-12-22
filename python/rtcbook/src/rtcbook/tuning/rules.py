@@ -19,6 +19,7 @@ import warnings
 
 import control as ct
 import numpy as np
+from scipy.optimize import brentq
 
 from .controllers import PID
 from .margins import as_tf, check_loop
@@ -33,8 +34,9 @@ __all__ = ["amigo", "simc"]
 
 _KINDS = ("pi", "pid", "pidf")
 _PADE_ORDER = 8  # the order of the Padé approximation of ``delay`` in the checks
-_SETTLED = 1e-12  # the filter iteration stops when Tf changes by less than this, relative
-_FILTER_ITERATIONS = 100
+_SETTLED = 1e-12  # the filter's time constant is found to this relative accuracy
+_DOUBLINGS = 20  # the search for the filter's time constant looks up to 2**20 times Td/N of the model without it
+_FILTER_SHARE = 4.0  # a filter that makes the rule's delay this many times the plant's own gives a warning
 _MIRROR = 1e-6  # a zero and a pole this close to mirror images, relative to their size, look like a Padé factor
 _NEGATE = "If P's gain is meant to be negative, tune -P and negate the gains."
 _FORM_NAMES = {"delay": "a pure delay", "first order": "a first-order model", "second order": "a second-order model",
@@ -50,7 +52,10 @@ def simc(P, kind, tau_c=None, *, delay=0.0, T=None, improved=False, N=10.0) -> T
     delay theta and one or two lags or integrators: of first order for a PI,
     and of second order for a PID or PIDF. SIMC's settings for that model
     (Skogestad 2003, Table 1, eqs. 23-27) are in series form, and are
-    converted to the package's parallel form (eqs. 35-38). The loop is then
+    converted to the package's parallel form (eqs. 35-38). For a PID whose
+    smaller lag tau2 is above 4 (tau_c + theta), the model is taken as a
+    double integrator with k'' = k/(tau1 tau2), as Grimholt & Skogestad
+    (2018, footnote 4) recommend. The loop is then
     checked on the full plant: ``P`` with its delay, and with ``T`` the
     program.
 
@@ -84,7 +89,9 @@ def simc(P, kind, tau_c=None, *, delay=0.0, T=None, improved=False, N=10.0) -> T
         choice for most of industry.
     N : float, optional
         The ratio of the derivative time to the filter's time constant for a
-        PIDF.
+        PIDF, more than 1. If the filter's lag makes theta more than 4 times
+        the plant's own, that comes with a warning: a larger N gives a faster
+        loop.
 
     Returns
     -------
@@ -132,7 +139,7 @@ def simc(P, kind, tau_c=None, *, delay=0.0, T=None, improved=False, N=10.0) -> T
     """
     kind = _kind(kind)
     tau_c, delay, T = _check(tau_c=tau_c, delay=delay, T=T)
-    N = _check(N=N)[0]
+    N = _filter_ratio(N)
     if kind == "pid" and T:
         raise ValueError("a PID without a filter can't run as a program: Tustin's method gives it a pole at z = -1, "
                          "so its output would never settle. Ask for a PIDF")
@@ -155,43 +162,61 @@ def simc(P, kind, tau_c=None, *, delay=0.0, T=None, improved=False, N=10.0) -> T
     def time(m):
         return m.theta if tau_c is None else tau_c
 
-    C = _simc_gains(model, kind if kind == "pi" else "pid", time(model), improved, 0.0)
+    def ruled(m):
+        """The model the rule uses: for a PID with tau2 > 4 (tau_c + theta), a
+        double integrator with k'' = k/(tau1 tau2), or k'/tau2 with an
+        integrator (Grimholt & Skogestad 2018, footnote 4)."""
+        if kind == "pi" or m.form not in ("second order", "integrating with a lag") \
+                or not m.tau2 > 4 * (time(m) + m.theta):
+            return m
+        gain = m.gain / m.tau2 / (m.tau1 if m.form == "second order" else 1.0)
+        return Model("double integrating", gain, m.delay, (), m.method, m.citation)
+
+    plain = reduced = model
+    note = None
+    C = _simc_gains(ruled(model), kind if kind == "pi" else "pid", time(model), improved, 0.0)
     if kind == "pidf" and C.kind == "pid":
-        Tf = 0.0
-        for _ in range(_FILTER_ITERATIONS):
-            model_f = _filtered(model, Tf)
-            unfiltered = _simc_gains(model_f, "pid", time(model_f), improved, 0.0)
-            new = unfiltered.Kd / unfiltered.Kp / N
-            if abs(new - Tf) <= _SETTLED * new:
-                break
-            Tf = new
-        else:
-            raise ValueError(f"the filter's lag and the rule don't settle: with N = {N:g} the filter is as slow as the "
-                             "loop it filters. Use a larger N, or ask for a PID")
-        model, C = model_f, _simc_gains(model_f, "pidf", time(model_f), improved, new)
+        def td(Tf):
+            m = _filtered(plain, Tf)
+            unfiltered = _simc_gains(ruled(m), "pid", time(m), improved, 0.0)
+            return unfiltered.Kd / unfiltered.Kp
+
+        Tf = _filter_lag(td, N)
+        reduced = _filtered(plain, Tf)
+        C = _simc_gains(ruled(reduced), "pidf", time(reduced), improved, Tf)
+        alert, note = _filter_share(Tf, plain.theta, N, "theta")
+        alerts += [alert] * bool(alert)
+    model = ruled(reduced)
+    switched = model.form != reduced.form
     tc = time(model)
     if C.kind != kind:
         alerts.append(_simpler(model, kind, C.kind, improved))
 
-    notes = []
+    notes = [note] if note else []
     if C.kind in ("pid", "pidf") and model.tau2 is not None and model.tau2 <= model.theta:
         notes.append(f"tau2 ({model.tau2:.4g} s) is not above theta ({model.theta:.4g} s), where "
                      f"{REFERENCES['skogestad2003'].short}, section 6.6, finds derivative action of little use; "
                      "a PI may do as well")
     name = "iSIMC" if improved else "SIMC"
-    method = f"{name} for {_FORM_NAMES[model.form]}, with tau_c = "
+    method = f"{name} for {_FORM_NAMES[model.form]}"
+    if switched:
+        k = "k/(tau1 tau2)" if reduced.form == "second order" else "k'/tau2"
+        method += (f" with k'' = {k}, since tau2 = {reduced.tau2:.4g} s is above 4 (tau_c + theta) = "
+                   f"{4 * (tc + model.theta):.4g} s")
+    method += ", with tau_c = "
     method += f"theta = {tc:.4g} s" if tau_c is None else f"{tc:.4g} s (theta = {model.theta:.4g} s)"
     method += f": {_formulas(model.form, C.kind, improved)}"
     if C.kind in ("pid", "pidf"):
         method += "; series form converted to parallel (eqs. 35-38)"
     if C.kind == "pidf":
         method += f", filter Tf = Td/{N:g} with Tf/2 counted in the model"
-    keys = ["skogestad2003"] + ["skogestad2012"] * ("Grimholt (2012)" in model.citation) + ["grimholt2018"] * improved
+    later = ["eqs. 15-17 and 26-28"] * improved + ["p. 45, footnote 4, for the double-integrating model"] * switched
+    keys = ["skogestad2003"] + ["skogestad2012"] * ("Grimholt (2012)" in model.citation) + ["grimholt2018"] * bool(later)
     citation = f"{REFERENCES['skogestad2003'].short}, eqs. 10-12, 23-27 and 35-38"
     if "skogestad2012" in keys:
         citation += f"; {REFERENCES['skogestad2012'].short}, eq. 5.15"
-    if improved:
-        citation += f"; {REFERENCES['grimholt2018'].short}, eqs. 15-17 and 26-28"
+    if later:
+        citation += f"; {REFERENCES['grimholt2018'].short}, " + ", and ".join(later)
     design, alerts = _finish("SIMC", kind, C, model, P, T, delay, 1 / (tc + model.theta), method, citation,
                              tuple(REFERENCES[key] for key in keys), notes, alerts, "a larger tau_c")
     for alert in alerts:
@@ -283,6 +308,49 @@ def _filtered(model: Model, Tf: float) -> Model:
     return Model(model.form, model.gain, model.delay + Tf / 2, tuple(lags), model.method, model.citation, model.alpha)
 
 
+def _filter_ratio(N) -> float:
+    """``N`` as a float, if it is more than 1."""
+    N = None if N is None else _check(N=N)[0]
+    if N is None or N <= 1:
+        raise ValueError(f"N must be more than 1, not {N}: with Tf = Td/N, a filter that slow undoes the derivative it "
+                         "filters. Åström & Hägglund (2006) give 2 to 20")
+    return N
+
+
+def _filter_lag(td, N: float) -> float:
+    """The filter's time constant ``Tf = td(Tf)/N``, where ``td(Tf)`` is the
+    rule's Td for the model with the filter's lag counted.
+
+    The search doubles Tf from ``td(0)/N`` until ``td(Tf)/N`` falls below
+    it, so it finds the smallest such Tf on that grid, and Brent's method
+    then pins it down. A fixed-point iteration does the same, but slowly
+    where the filter's lag feeds back into Td with a gain near 1."""
+    def excess(Tf):
+        return td(Tf) / N - Tf
+
+    low, high = 0.0, td(0.0) / N
+    for _ in range(_DOUBLINGS):
+        if excess(high) <= 0:
+            return brentq(excess, low, high, xtol=_SETTLED * high, rtol=_SETTLED)
+        low, high = high, 2 * high
+    raise ValueError(f"no filter fits with N = {N:g}: the rule's Td grows with the delay as fast as the filter's lag "
+                     "adds to it. Use a larger N, or ask for a PID")
+
+
+def _filter_share(Tf: float, own: float, N: float, name: str) -> tuple[str | None, str | None]:
+    """A warning, or a note, if the filter's lag ``Tf/2`` is large beside the
+    plant's own delay ``own`` in the rule's model."""
+    times = (own + Tf / 2) / own
+    if times > _FILTER_SHARE:
+        return (f"with N = {N:g} the filter's lag Tf/2 = {Tf / 2:.3g} s makes the rule's {name} {times:.3g} times the "
+                f"plant's own {own:.3g} s, so the loop is much slower than the rule would make it. A larger N gives a "
+                "faster loop"), None
+    if Tf / 2 > own:
+        return None, (f"The filter's lag Tf/2 = {Tf / 2:.3g} s is more than the plant's own {name} of {own:.3g} s, so "
+                      "the filter slows the loop. A larger N gives a faster loop, with more noise from the measurement")
+    return None, None
+
+
 def _looks_like_pade(P) -> str | None:
     """A warning if every zero of ``P`` in the right half plane is the mirror
     image of a pole, as in a Padé approximation of a delay."""
@@ -347,7 +415,8 @@ def amigo(P, kind, *, delay=0.0, T=None, N=10.0) -> TunedPID:
     AMIGO's rules were fitted to the designs that maximize the integral gain
     under a robustness limit (MIGO), over a batch of typical plants, at a
     combined sensitivity of M = 1.4 (Åström & Hägglund 2006, ch. 7). They
-    have no knob: the designs land at Ms of about 1.2 to 1.5.
+    have no knob. On the batch of 134 plants in validation/rules.py, the
+    PIs land at Ms 1.2 to 1.5 and the PIDs at 1.3 to 1.8.
 
     ``P`` is first reduced by the 63% rule on its exact step response
     (:func:`~rtcbook.tuning.models.step_model`) to a gain K, a delay L and a
@@ -381,7 +450,10 @@ def amigo(P, kind, *, delay=0.0, T=None, N=10.0) -> TunedPID:
         the checks analyze the program.
     N : float, optional
         The ratio of the derivative time to the filter's time constant for a
-        PIDF. The book gives 2 to 20.
+        PIDF, more than 1. The book gives 2 to 20. With a lag-dominant
+        plant, Td is many times L, so the filter's lag can make up most of
+        L; that comes as a note, and as a warning if L becomes more than 4
+        times the plant's own.
 
     Returns
     -------
@@ -415,10 +487,17 @@ def amigo(P, kind, *, delay=0.0, T=None, N=10.0) -> TunedPID:
     References
     ----------
     Åström, K. J. & Hägglund, T. (2006). Advanced PID Control. ISA.
+
+    Hägglund, T. & Åström, K. J. (2002). Revisiting the Ziegler-Nichols
+    tuning rules for PI control. Asian Journal of Control 4(4), 364-380.
+
+    Åström, K. J. & Hägglund, T. (2004). Revisiting the Ziegler-Nichols step
+    response method for PID control. Journal of Process Control 14(6),
+    635-650.
     """
     kind = _kind(kind)
     _, delay, T = _check(tau_c=None, delay=delay, T=T)
-    N = _check(N=N)[0]
+    N = _filter_ratio(N)
     if kind == "pid" and T:
         raise ValueError("a PID without a filter can't run as a program: Tustin's method gives it a pole at z = -1, "
                          "so its output would never settle. Ask for a PIDF")
@@ -435,6 +514,9 @@ def amigo(P, kind, *, delay=0.0, T=None, N=10.0) -> TunedPID:
         raise ValueError("AMIGO's rules need a delay, and P's step response rises at once, so L is 0. Give T or delay")
     A = REFERENCES["astrom2006"].short
     alerts, notes = [], []
+    pade = _looks_like_pade(P)
+    if pade:
+        alerts.append(pade)
     tau = step.tau
     model, sotd, equation = step, False, ""
     if kind == "pi":
@@ -468,18 +550,18 @@ def amigo(P, kind, *, delay=0.0, T=None, N=10.0) -> TunedPID:
             C = PID(C.Kp, C.Ki, 0.0, 0.0, "pi")
             alerts.append(f"AMIGO's PID for a pure delay has Td = 0, so this is {_a('pi')}")
         elif kind == "pidf":
-            Tf = 0.0
-            for _ in range(_FILTER_ITERATIONS):
-                model_f = _filtered(model, Tf)
-                Kp, Ki, Kd = rule(model_f)
-                new = Kd / Kp / N
-                if abs(new - Tf) <= _SETTLED * new:
-                    break
-                Tf = new
-            else:
-                raise ValueError(f"the filter's lag and the rule don't settle: with N = {N:g} the filter is as slow as "
-                                 "the loop it filters. Use a larger N, or ask for a PID")
-            model, C = model_f, PID(*rule(model_f), new, "pidf", filter="measurement")
+            base = model
+
+            def td(Tf):
+                Kp, _, Kd = rule(_filtered(base, Tf))
+                return Kd / Kp
+
+            Tf = _filter_lag(td, N)
+            model = _filtered(base, Tf)
+            C = PID(*rule(model), Tf, "pidf", filter="measurement")
+            alert, note = _filter_share(Tf, base.delay, N, "L")
+            alerts += [alert] * bool(alert)
+            notes += [note] * bool(note)
         if 0.3 < tau < 0.5 and not sotd:
             alerts.append(f"tau is {tau:.2g}: for 0.3 < tau < 0.5, M can be up to 15% above its target ({A}, p. 235); "
                           "a larger Td or a K about 15% lower fixes that")
@@ -497,7 +579,9 @@ def amigo(P, kind, *, delay=0.0, T=None, N=10.0) -> TunedPID:
     citation = f"{A}, eq{'s' if '-' in equation else ''}. {equation}"
     citation += ", with eq. 7.18 and p. 252 for the filter," if C.kind == "pidf" else ","
     citation += " eq. 7.1 for alpha and section 2.7 for the 63% rule"
-    keys = ["astrom2006"]
+    citation += (f"; the rules were first published in {REFERENCES['hagglund2002'].short} and "
+                 f"{REFERENCES['astrom2004'].short}")
+    keys = ["astrom2006", "hagglund2002", "astrom2004"]
     if equation == "7.8":
         citation += f"; {REFERENCES['garpinger2015'].short}, eq. 4.12"
         keys.append("garpinger2015")

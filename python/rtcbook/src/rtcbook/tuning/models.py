@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 import control as ct
 import numpy as np
+from scipy.integrate import trapezoid
 from scipy.linalg import expm
 from scipy.optimize import brentq, minimize_scalar
 
@@ -346,8 +347,8 @@ class _Response:
     def alpha(self) -> float:
         """The monotonicity index of Åström & Hägglund (2006), eq. 7.1."""
         h = self._grid()[1]
-        total = abs(self.D) + np.trapezoid(np.abs(h), self.t)
-        return float(abs(self.D + np.trapezoid(h, self.t)) / total) if total else 1.0
+        total = abs(self.D) + trapezoid(np.abs(h), self.t)
+        return float(abs(self.D + trapezoid(h, self.t)) / total) if total else 1.0
 
 
 def _check(**values) -> list:
