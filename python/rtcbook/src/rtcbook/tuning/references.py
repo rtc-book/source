@@ -94,6 +94,21 @@ REFERENCES: dict[str, Reference] = {
         "Garpinger, O.", 2015,
         "Analysis and Design of Software-Based Optimal PID Controllers",
         "Doctoral thesis, Lund University", "https://lucris.lub.lu.se/ws/files/3650342/5275184.pdf"),
+    # Tuning rules
+    "skogestad2003": Reference(
+        "Skogestad, S.", 2003,
+        "Simple analytic rules for model reduction and PID controller tuning",
+        "Journal of Process Control 13(4), 291-309", "https://doi.org/10.1016/S0959-1524(02)00062-8"),
+    "skogestad2012": Reference(
+        "Skogestad, S. & Grimholt, C.", 2012,
+        "The SIMC method for smooth PID controller tuning",
+        "Chapter 5 of PID Control in the Third Millennium, Springer, 147-175",
+        "https://doi.org/10.1007/978-1-4471-2425-2_5"),
+    "grimholt2018": Reference(
+        "Grimholt, C. & Skogestad, S.", 2018,
+        "Optimal PI and PID control of first-order plus delay processes and evaluation of the original and "
+        "improved SIMC rules",
+        "Journal of Process Control 70, 36-46", "https://doi.org/10.1016/j.jprocont.2018.06.011"),
     # Used to test the PI design
     "preitl2012": Reference(
         "Preitl, S. & Stînean, A.-I. & Precup, R.-E. & Preitl, Z. & Petriu, E. M. & Dragoş, C.-A. & Rădac, M.-B.", 2012,

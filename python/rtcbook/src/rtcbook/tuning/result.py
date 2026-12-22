@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from .controllers import PID
 from .margins import LoopCheck
+from .models import Model
 from .noise import program_jump
 from .references import Reference
 
@@ -62,6 +63,11 @@ class TunedPID(PID):
         PIDF with the filter on its derivative.
     H2_limit : float or None
         The limit on ``H2``, if one was asked for.
+    rule : str or None
+        The tuning rule, such as ``"SIMC"`` or ``"AMIGO"``, for a design by
+        :func:`~rtcbook.tuning.rules.simc` or :func:`~rtcbook.tuning.rules.amigo`.
+    model : Model or None
+        The simple model that the rule used.
     """
 
     requested: str
@@ -82,6 +88,8 @@ class TunedPID(PID):
     noise_limit: float | None = None
     H2: float = float("inf")
     H2_limit: float | None = None
+    rule: str | None = None
+    model: Model | None = None
 
     @property
     def jump(self) -> float:
@@ -132,7 +140,12 @@ class TunedPID(PID):
         to watch for, and where the method is published."""
         achieved = (f"rossover {self.wc:.4g} rad/s, phase margin {self.phase_margin:.1f}°, "
                     f"Ms {self.Ms:.2f}, Mt {self.Mt:.2f}, {'stable' if self.stable else 'unstable'}")
-        if self.phase_needed is None:
+        if self.rule:
+            where = " with the filter on the measurement" if self.filter == "measurement" else ""
+            lines = [f"Asked for {_a(self.requested)} by {self.rule}, got {_a(self.kind)}{where}.",
+                     f"Model: {self.model} ({self.model.method}; the rule assumes this model)",
+                     f"Load error (IAE) {self.iae:.4g}, c{achieved}"]
+        elif self.phase_needed is None:
             noise = "".join(f" and {text.format(limit)}" for text, limit in (
                 ("an Mn of at most {:g}", self.Mn_limit), ("random noise of at most {:g} times the measurement's", self.noise_limit),
                 ("an H2 norm of C S of at most {:g}", self.H2_limit)) if limit is not None)

@@ -488,17 +488,19 @@ def _lead_note(lead) -> str:
             f"derivative action, and this needs {lead:.1f}°; watch the measurement noise")
 
 
-def _less_robust(C, program, wc, check) -> tuple[str | None, bool]:
+def _less_robust(C, program, wc, check, remedy: str | None = "a lower wc") -> tuple[str | None, bool]:
     """What to say if a design for a given crossover is less robust as a
-    program, and whether that is worth a warning."""
+    program, and whether that is worth a warning. ``remedy`` is what else
+    than a shorter T would help."""
     real = check_loop(C, program.plant(wc), wc)
+    either = f"a shorter T or {remedy}" if remedy else "a shorter T"
     if not real.stable:
-        raise ValueError(f"the design is stable, but not as a program with T = {program.T:g} s. Try a shorter T or a lower wc.")
+        raise ValueError(f"the design is stable, but not as a program with T = {program.T:g} s. Try {either}.")
     peak, design = max(real.Ms, real.Mt), max(check.Ms, check.Mt)
     if peak <= _PROGRAM_TOLERANCE * design:
         return None, False
     return (f"the program is less robust than the design: at T = {program.T:g} s its highest peak of S and T is {peak:.2f} "
-            f"instead of {design:.2f}. A shorter T or a lower wc brings them together"), peak > _MAX_PEAK
+            f"instead of {design:.2f}. {either[0].upper()}{either[1:]} brings them together"), peak > _MAX_PEAK
 
 
 def _round_up(x: float) -> str:

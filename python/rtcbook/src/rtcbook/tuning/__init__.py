@@ -10,16 +10,21 @@
 - :mod:`~rtcbook.tuning.margins`: the analysis of a loop over all frequencies;
 - :mod:`~rtcbook.tuning.references`: the publications behind them.
 
+:func:`simc` tunes by a published rule instead, from a simple model that
+:mod:`~rtcbook.tuning.models` reduces the plant to.
+
 This package imports only numpy, scipy and control.
 """
 
 from .controllers import PID
 from .crossover import least_error_at
 from .margins import LoopCheck, check_loop
+from .models import Model, half_rule, step_model
 from .optimal import least_error, load_error
 from .references import REFERENCES, Reference
 from .result import TunedPID
+from .rules import simc
 from .tune import pidtune
 
-__all__ = ["PID", "REFERENCES", "LoopCheck", "Reference", "TunedPID", "check_loop", "least_error",
-           "least_error_at", "load_error", "pidtune"]
+__all__ = ["PID", "REFERENCES", "LoopCheck", "Model", "Reference", "TunedPID", "check_loop", "half_rule", "least_error",
+           "least_error_at", "load_error", "pidtune", "simc", "step_model"]
