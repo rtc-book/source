@@ -750,7 +750,43 @@ The motor of `rtcbook.parameters("T1a")` with a program at T = 5 ms. Ms is the h
 
 ## How they compare with the least load error
 
-Results of `validation/rules.py` on Garpinger's batch of 134 plants will go here.
+`validation/rules.py` tunes the 134 processes of Garpinger's batch [11] by each rule, as PI and PID, and judges every design with the process's exact delay. Its load error is compared with the least that any design of that type can have with the same peaks, the higher of the design's Ms and Mt, which `pidtune(L, kind, Ms=...)` finds. The script writes out the processes itself and uses no numbers from the report.
+
+| Rule | Designed | Ms | Load error over the least at the same peaks: median | worst |
+|---|---|---|---|---|
+| SIMC PI | 124 | 1.39–1.94 | 1.07 | 1.76 |
+| iSIMC PI | 124 | 1.38–1.94 | 1.04 | 1.80 |
+| AMIGO PI | 134 | 1.21–1.49 | 1.01 | 1.54 |
+| SIMC PID | 124 | 1.39–1.90 | 1.71 | 61 |
+| iSIMC PID | 124 | 1.36–1.93 | 1.75 | 61 |
+| AMIGO PID | 134 | 1.30–1.83 | 1.20 | 5.2 |
+
+The medians by family, for the same comparison:
+
+| Rule | P1 | P2 | P3 | P4 | P5 | P6 | P7 | P8 | P9 |
+|---|---|---|---|---|---|---|---|---|---|
+| SIMC PI | 1.29 | 1.02 | 1.08 | 1.22 | 1.05 | 1.05 | 1.03 | 1.08 | – |
+| iSIMC PI | 1.16 | 1.02 | 1.11 | 1.00 | 1.04 | 1.05 | 1.07 | 1.02 | – |
+| AMIGO PI | 1.00 | 1.00 | 1.00 | 1.02 | 1.00 | 1.25 | 1.01 | 1.01 | 1.02 |
+| SIMC PID | 1.63 | 1.43 | 1.96 | 1.62 | 1.41 | 2.31 | 2.28 | 1.13 | – |
+| iSIMC PID | 1.33 | 1.25 | 1.86 | 1.34 | 1.43 | 1.78 | 2.28 | 1.18 | – |
+| AMIGO PID | 1.10 | 1.08 | 1.62 | 1.17 | 1.13 | 1.64 | 1.17 | 1.16 | 3.46 |
+
+- **For a PI, the rules come close to the best** a PI with the same robustness can do: the median is within 7% for all three. AMIGO is closest, as it should be: its rules were fitted to designs that maximize the integral gain under a limit on robustness [10], and for a PI that is nearly the same as the least load error.
+- **For a PID, they leave much on the table.** The median SIMC PID has 1.7 times the least load error at its own peaks. The worst cases are lag-dominant plants, P2 with T = 100 to 500 and P7 with L1 = 0.01. There SIMC's τI = 4 (τc + θ) keeps Ki about 70 times below the optimum's at the same peaks, on purpose: Skogestad chose it to give an integrating plant a damping ratio of 1, without slow oscillations [18, eqs. 20–22], not the least load error. For plants with one lag, SIMC's PID is a PI (τD = 0), so it has a PI's load error.
+- **AMIGO's PID on P9** (complex poles) uses eq. 7.7, as the function warns, and is 3.5 times the optimum. SIMC refuses those ten plants.
+- **No design of a rule has less load error than the optimum** at its own peaks: the smallest ratio is 1.000. So the search finds the optimum here too, and this is a check of it as well.
+- For 3 of the 744 optima (P2 with T = 0.02, PID), the peaks with the exact delay are more than 0.5% over the limit even with a Padé approximation of order 12.
+- The whole batch takes about 4 minutes with 4 jobs on an M-series Mac.
+
+**The trade-off of τc.** With `--sweep`, the script varies τc from θ/2 to 3θ on four processes and the motor, and compares each design with the optimum at its own peaks:
+
+- For a PI on e^(−s)/(s + 1) (P1, T = 1), SIMC is within 1% of the optimum for τc ≥ θ, and within 7% at θ/2.
+- For a PI on e^(−s)/(10s + 1), it is 1.5 to 1.8 times the optimum, for every τc. SIMC's τI is 6 to 10 there, and the optimum's about half of that.
+- For a PID on 1/(s + 1)⁴ (P4), SIMC is 1.4 to 1.8 times the optimum, iSIMC 1.34, and AMIGO 1.63.
+- On the motor at 5 ms, SIMC's PIDF is 25 to 82 times the optimum at the same peaks, and AMIGO's 10 times. The motor is an integrator with a long lag, the case where SIMC's τI costs most. AMIGO's SOTD rule does better because its Ki doesn't follow τI = 4 (τc + θ), but it too was fitted on a batch without such plants.
+
+The saved results, with the frontier of the least load error at peaks of 1.2 to 2 and above for each swept plant, are for the paper's figures.
 
 # Limits
 

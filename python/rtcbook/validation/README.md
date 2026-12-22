@@ -71,3 +71,24 @@ uv run python validation/measurement_filter.py
 ```
 
 It has the options `--jobs` and `--save` too.
+
+## Comparing SIMC and AMIGO with the least load error
+
+`rules.py` tunes the 134 processes of Garpinger's batch by SIMC, iSIMC and AMIGO, as PI and PID, through `rtcbook.simc()` and `rtcbook.amigo()`. It judges each design with the process's exact delay, and compares its load error with the least one that a design with the same peaks of S and T can have, and with the least at peaks of 1.4. [Part 5 of the method note](../docs/pid-tuning.md#how-they-compare-with-the-least-load-error) shows the result.
+
+The processes are written out in the script, and no numbers from Garpinger's report are used, so the results can be published.
+
+In `python/rtcbook`, run
+
+```
+uv run python validation/rules.py
+```
+
+Options:
+
+- `--every 10` tries only every tenth process.
+- `--sweep` also varies SIMC's `tau_c` from θ/2 to 3θ on four of the processes and the course's motor, and compares each design with the least load error at its own peaks. It also computes the least load error at peaks of 1.2 to 2 and above, for a plot of the trade-off.
+- `--jobs 4` sets the number of processes that run at the same time.
+- `--save results.json` writes every result to a file.
+
+Where a rule's design has peaks above 2, the highest limit `pidtune` takes, the script calls `rtcbook.tuning.optimal.least_error` directly, and the saved result says so. With `--sweep`, allow about 20 minutes with 4 jobs on an M-series Mac.
