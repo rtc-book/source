@@ -12,8 +12,8 @@ from rtcbook import parameters
 from rtcbook.tuning import rules
 from rtcbook.tuning.margins import check_loop
 from rtcbook.tuning.noise import Program
-from rtcbook.tuning.models import STEP_RULE, Model
-from rtcbook.tuning.rules import _amigo_pi, _amigo_pid, _amigo_sotd, _simc_gains, amigo, simc
+from rtcbook.tuning.models import STEP_RULE, Model, step_model
+from rtcbook.tuning.rules import _amigo_pi, _amigo_pid, _amigo_sotd, _gains, _simc_gains, amigo, simc
 
 s = ct.tf("s")
 
@@ -245,16 +245,38 @@ def test_pade_with_complex_roots_raises_and_suggests_delay():
         simc(E1 * ct.tf(*ct.pade(1.0, 3)), "PI")
 
 
-@pytest.mark.parametrize("P, kind, options", [
-    (ct.tf(1, [1, -0.5], 0.1), "PI", {}),
-    (ct.tf([[[1], [1]]], [[[1, 1], [1, 2]]]), "PI", {}),
-    (E1, "PD", {}),
-    (E1, "PIDF", {"N": 0}),
-    (E1, "PI", {"tau_c": -1}),
+@pytest.mark.parametrize("P, kind, options, message", [
+    (ct.tf(1, [1, -0.5], 0.1), "PI", {}, "continuous-time"),
+    (ct.tf([[[1], [1]]], [[[1, 1], [1, 2]]]), "PI", {}, "single-input"),
+    (E1, "PD", {}, "kind must be one of"),
+    (E1, "PIDF", {"N": 0}, "N must be more than 1"),
+    (E1, "PI", {"tau_c": -1}, "tau_c must be"),
 ])
-def test_wrong_inputs(P, kind, options):
-    with pytest.raises(ValueError):
+def test_wrong_inputs(P, kind, options, message):
+    with pytest.raises(ValueError, match=message):
         simc(P, kind, **options)
+
+
+def test_simc_three_integrators_say_when_no_pid_can_stabilize():
+    with pytest.raises(ValueError, match="no PID can stabilize") as error:
+        simc(1 / s**3, "PIDF")
+    assert "can design for such plants" not in str(error.value)
+
+
+NO_DELAY = 1 / ((s + 1) * (0.5 * s + 1) * (1e-6 * s + 1))
+
+
+@pytest.mark.parametrize("rule", [simc, amigo])
+def test_no_delay_or_T_is_noted(rule):
+    # The model's delay is then half the lag of a microsecond, and the gains are as large as that allows.
+    C = quiet(rule, NO_DELAY, "PID")
+    assert any(note.startswith("Neither delay nor T was given") for note in C.notes)
+    assert not any("Neither delay" in note for note in quiet(rule, NO_DELAY, "PIDF", T=0.01).notes)
+    assert not any("Neither delay" in note for note in quiet(rule, NO_DELAY, "PID", delay=0.01).notes)
+
+
+def test_delay_of_a_zero_in_the_right_half_plane_is_not_noted():
+    assert not any("Neither delay" in note for note in quiet(simc, E7, "PI").notes)
 
 
 def test_state_space_gives_the_same_design():
@@ -393,6 +415,23 @@ def test_no_delay_in_the_half_rule_model_falls_back_to_7_7():
         assert "eq. 7.8" in amigo(1 / (s * (s + 1)), "PIDF").citation
 
 
+@pytest.mark.parametrize("P, delay, equation", [(EX73, 1.0, "eq. 7.7"), (1 / (s * (s + 1)), 0.0, "eq. 7.8")])
+def test_amigo_pidf_by_the_step_rules_counts_half_the_filter(P, delay, equation):
+    # At the fixed point, Tf = Td/N, and L is the 63% rule's L plus Tf/2 (p. 252).
+    C = quiet(amigo, P, "PIDF", delay=delay)
+    assert (C.kind, C.filter, equation in C.citation) == ("pidf", "measurement", True)
+    assert C.model.L == approx(step_model(P, delay).L + C.Tf / 2, rel=1e-9)
+    assert C.Tf == approx(_amigo_pid(C.model)[2] / 10, rel=1e-9)
+    assert (C.Kp, C.Ki, C.Kd) == approx(_gains(_amigo_pid)(C.model), rel=1e-12)
+
+
+def test_amigo_pid_on_a_pure_delay_states_the_pid_rule():
+    with pytest.warns(UserWarning, match="Td = 0"):
+        C = amigo(ct.tf(1, 1), "PID", delay=1.0)
+    assert (C.kind, "eq. 7.7" in C.citation) == ("pi", True)
+    assert C.method.startswith("AMIGO's PID rule") and "Td = 0.5 L T/(0.3 L + T)" in C.method
+
+
 def test_not_monotone_is_refused():
     with pytest.raises(ValueError, match="pidtune"):
         amigo(1 / (s**2 + 0.2 * s + 1), "PI")
@@ -432,17 +471,23 @@ def test_amigo_negative_gain():
         amigo(-E1, "PI", delay=0.1)
 
 
-@pytest.mark.parametrize("P, kind, options", [
-    (ct.tf(1, [1, -0.5], 0.1), "PI", {}),
-    (ct.tf([[[1], [1]]], [[[1, 1], [1, 2]]]), "PI", {}),
-    (E1, "PD", {"delay": 0.1}),
-    (E1, "PIDF", {"delay": 0.1, "N": 0}),
-    (1 / (s - 1), "PI", {"delay": 0.1}),
-    (E1, "PID", {"T": 0.01}),
+@pytest.mark.parametrize("P, kind, options, message", [
+    (ct.tf(1, [1, -0.5], 0.1), "PI", {}, "continuous-time"),
+    (ct.tf([[[1], [1]]], [[[1, 1], [1, 2]]]), "PI", {}, "single-input"),
+    (E1, "PD", {"delay": 0.1}, "kind must be one of"),
+    (E1, "PIDF", {"delay": 0.1, "N": 0}, "N must be more than 1"),
+    (1 / (s - 1), "PI", {"delay": 0.1}, "unstable"),
+    (E1, "PID", {"T": 0.01}, "Ask for a PIDF"),
 ])
-def test_amigo_wrong_inputs(P, kind, options):
-    with pytest.raises(ValueError):
+def test_amigo_wrong_inputs(P, kind, options, message):
+    with pytest.raises(ValueError, match=message):
         amigo(P, kind, **options)
+
+
+def test_amigo_three_integrators_say_when_no_pid_can_stabilize():
+    with pytest.raises(ValueError, match="no PID can stabilize") as error:
+        amigo(1 / s**3, "PIDF", delay=0.1)
+    assert "can design for such plants" not in str(error.value)
 
 
 def test_amigo_state_space_gives_the_same_design():

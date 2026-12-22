@@ -104,10 +104,11 @@ def simc(P, kind, tau_c=None, *, delay=0.0, T=None, improved=False, N=10.0) -> T
     Raises
     ------
     ValueError
-        If ``P`` has unstable poles, or complex poles or zeros, for which
-        SIMC has no rule; if theta is 0 and no ``tau_c`` is given; or if the
-        closed loop is unstable on the full plant. The message gives the
-        gains, and suggests a larger ``tau_c`` or :func:`pidtune`.
+        If ``P`` has unstable poles, three or more integrators, or complex
+        poles or zeros, for which SIMC has no rule; if theta is 0 and no
+        ``tau_c`` is given; or if the closed loop is unstable on the full
+        plant. The message gives the gains, and suggests a larger ``tau_c``
+        or :func:`pidtune`.
 
     Examples
     --------
@@ -309,12 +310,14 @@ def _filtered(model: Model, Tf: float) -> Model:
 
 
 def _filter_ratio(N) -> float:
-    """``N`` as a float, if it is more than 1."""
-    N = None if N is None else _check(N=N)[0]
-    if N is None or N <= 1:
+    """``N`` as a float, if it is more than 1 and finite."""
+    value = None if N is None else float(N)
+    if value is None or not value > 1:
         raise ValueError(f"N must be more than 1, not {N}: with Tf = Td/N, a filter that slow undoes the derivative it "
                          "filters. Åström & Hägglund (2006) give 2 to 20")
-    return N
+    if not np.isfinite(value):
+        raise ValueError(f"N must be more than 1 and finite, not {N}: with N infinite there is no filter; ask for a PID")
+    return value
 
 
 def _filter_lag(td, N: float) -> float:
@@ -390,6 +393,10 @@ def _finish(rule, requested, C, model, L, T, delay, scale, method, citation, ref
                          f"Ki = {C.Ki:.4g}, Kd = {C.Kd:.4g}, Tf = {C.Tf:.4g}. Its model ({model}) leaves out too much "
                          f"of P. {try_}")
     alerts, notes = list(alerts), list(notes)
+    if not delay and not T and not _inverse_response(L):
+        notes.append(f"Neither delay nor T was given, so the model's delay, {model.delay:.3g} s, stands for P's "
+                     f"smallest lags alone, and the crossover, {wc:.3g} rad/s, is as fast as they allow. If a program "
+                     "runs C, give T: half a sample period adds to the delay")
     reasonable = f"{REFERENCES['garpinger2015'].short} gives 1.2 to {_MAX_PEAK:g} as the reasonable range for Ms and Mt"
     if check.Ms > _MAX_PEAK:
         alerts.append(f"Ms is {check.Ms:.2f}, so the loop is sensitive to errors in the plant model; {reasonable}")
@@ -407,6 +414,14 @@ def _finish(rule, requested, C, model, L, T, delay, scale, method, citation, ref
         phase_needed=None, check=check, method=method, citation=citation, references=tuple(references),
         notes=tuple(alerts + notes), iae=load_error(C, plant), T=T, noise=noise, H2=h2_norm(C, plant, wc),
         rule=rule, model=model, filter=C.filter), alerts
+
+
+def _inverse_response(P) -> bool:
+    """Whether ``P`` has a zero in the right half plane, whose delay is P's
+    own."""
+    G = _plant(P)
+    num = np.trim_zeros(np.atleast_1d(np.squeeze(G.num[0][0])).astype(float), "f")
+    return bool(len(num) > 1 and np.any(np.roots(num).real > 0))
 
 
 def amigo(P, kind, *, delay=0.0, T=None, N=10.0) -> TunedPID:
@@ -467,9 +482,10 @@ def amigo(P, kind, *, delay=0.0, T=None, N=10.0) -> TunedPID:
     Raises
     ------
     ValueError
-        If ``P`` is unstable, has two integrators, or has a step response
-        that isn't essentially monotone; if L is 0; or if the closed loop is
-        unstable on the full plant. The message suggests :func:`pidtune`.
+        If ``P`` is unstable, has two or more integrators, or has a step
+        response that isn't essentially monotone; if L is 0; or if the
+        closed loop is unstable on the full plant. The message suggests
+        :func:`pidtune` where it can help.
 
     Examples
     --------
@@ -568,12 +584,13 @@ def amigo(P, kind, *, delay=0.0, T=None, N=10.0) -> TunedPID:
     notes.append(_setpoint_weight(C.kind, tau, A))
 
     form = "an integrating model" if step.integrators else "a first-order model"
-    method = f"AMIGO's {C.kind.upper() if C.kind != 'pidf' else 'PID'} rule for "
+    asked = "pi" if kind == "pi" else "pid"  # a PID that came out with Td = 0 still used the PID rule
+    method = f"AMIGO's {asked.upper()} rule for "
     if sotd:
         method += (f"{_FORM_NAMES[model.form]} (tau = {tau:.2g} from the 63% rule, below 0.3): "
                    f"{_SOTD_TEXT[bool(model.integrators)]}")
     else:
-        method += f"{form} with a delay: {_STEP_TEXT[(C.kind == 'pi', bool(step.integrators))]}"
+        method += f"{form} with a delay: {_STEP_TEXT[(asked == 'pi', bool(step.integrators))]}"
     if C.kind == "pidf":
         method += f"; filter on the measurement (eq. 7.18), Tf = Td/{N:g} with Tf/2 counted in the model"
     citation = f"{A}, eq{'s' if '-' in equation else ''}. {equation}"
