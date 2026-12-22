@@ -680,7 +680,8 @@ Load error (IAE) 0.1455, crossover 4.251 rad/s, phase margin 46.5°, Ms 1.56, Mt
 
 - **Give a delay as `delay`**, not as a Padé approximation inside `P`. The rules reduce the plant by its poles and zeros, and they would count a Padé factor as a lag and a zero. If `P` has zeros in the right half plane that mirror some of its poles, as a Padé factor does, both functions warn and suggest `delay`.
 - **The checks use the full plant**: `P` with a Padé approximation of order 8 of `delay` and, with `T`, the program. So the report says what the rule's design does on your plant, not on its model.
-- **Both refuse** plants outside their rules: unstable poles, more than two integrators (one for AMIGO), complex poles or zeros for SIMC, and a step response that isn't essentially monotone for AMIGO. The error suggests `pidtune`, which designs for any of them.
+- **Without `delay` or `T`, the model's delay comes from the plant's smallest lags alone**, and the design is as fast as they allow. For 1/((s + 1)(0.5s + 1)(10⁻⁶s + 1)), AMIGO's PID has a crossover of 4.9·10⁵ rad/s and Kp 4·10¹⁰. The report then has a note that suggests `T`. A zero in the right half plane adds a delay of the plant's own, so it gets no note.
+- **Both refuse** plants outside their rules: unstable poles, more than two integrators (one for AMIGO), complex poles or zeros for SIMC, and a step response that isn't essentially monotone for AMIGO. The error suggests `pidtune` where it can help. With three or more integrators and no zeros, no PID can stabilize the plant, because the closed loop's characteristic polynomial lacks the term in s³, and the error says so.
 
 ## The model and how the plant is reduced to it
 
@@ -692,6 +693,8 @@ Each rule assumes a model with a gain, a delay and one or two lags. Each source 
 The reduction matters. SIMC's PI on 1/(s + 1)⁴ has Ms 1.46 with the half rule's model (θ 2.5, τ1 1.5), and 1.99 with the 63% rule's (L 1.43, T 2.93). The 63% rule puts less of the plant into the delay, so the rule is bolder than it should be.
 
 **Two consistent models.** Rules T1 to T3 depend on θ, and θ depends on them, so the half rule is solved by iteration. For some plants two values of θ are consistent. Skogestad's E12, (6s + 1)(3s + 1)/((10s + 1)(8s + 1)(s + 1)) with a delay of 0.3, has θ 0.3, as his Table 4 gives, and θ 0.8. His E6 has θ 1.19, as the corrected table gives, and 0.014. No one starting point reproduces both rows. `half_rule` starts from the model without the zeros' approximations, which finds the larger, more cautious θ. E6 then matches the table. E12 gets θ 0.8 and a slower design. With `tau_c` given, rules T1 to T3 use it and there is one answer: E12 with `tau_c=0.3` gives Table 4's model.
+
+**No consistent model.** For some plants with two or more zeros in the left half plane, no θ is consistent, and the iteration cycles. For (s + 1)(2s + 1)/((20s + 1)(10s + 1)(0.2s + 1)) with a delay of 0.5, θ = 0.5 in rules T1 to T3 gives a model with θ 0.6, and θ = 0.6 gives one with θ 0.5. `half_rule` then takes the model with the largest θ of the cycle. In a random search over 200,000 plants with one to four such zeros, 159 cycled.
 
 ## SIMC
 
@@ -754,7 +757,7 @@ The motor of `rtcbook.parameters("T1a")` with a program at T = 5 ms. Ms is the h
 
 ## How they compare with the least load error
 
-`validation/rules.py` tunes the 134 processes of Garpinger's batch [11] by each rule, as PI and PID, and judges every design with the process's exact delay. Its load error is compared with the least that any design of that type can have with the same peaks, the higher of the design's Ms and Mt, which `pidtune(L, kind, Ms=...)` finds. An optimum found with a Padé approximation of order 6 is kept if its exact peaks are within 0.5% of the limit, which favors it slightly. The script writes out the processes itself and uses no numbers from the report.
+`validation/rules.py` tunes the 134 processes of Garpinger's batch [11] by each rule, as PI and PID, and judges every design with the process's exact delay. Its load error is compared with the least that any design of that type can have with the same peaks, the higher of the design's Ms and Mt, which `pidtune(L, kind, Ms=...)` finds. The optimum is found with a Padé approximation of order 6, or of order 12 if its exact peaks are more than 0.1% over the limit. If they still are, `pidtune` is asked for a limit lower by the excess until they are not. So every optimum meets its limit with the exact delay. The script writes out the processes itself and uses no numbers from the report.
 
 | Rule | Designed | Ms | Load error over the least at the same peaks: median | worst |
 |---|---|---|---|---|
@@ -781,7 +784,7 @@ The medians by family, for the same comparison:
 - **The double-integrating rule matters.** On lag-dominant plants, P2 with T = 100 to 500 and P7 with L1 = 0.01, SIMC's PIDs are 1.78 times the optimum. With Table 1's second-order rule alone they would be 13 to 61 times, because τI = 4 (τc + θ) is far shorter than both lags and Ki is then about 70 times below the optimum's. That is why the package applies Grimholt and Skogestad's switch [20, p. 45, footnote 4].
 - **AMIGO's PID on P9** (complex poles) uses eq. 7.7, as the function warns, and is 3.5 times the optimum (5.2 at worst). SIMC refuses those ten plants.
 - **No design of a rule has less load error than the optimum** at its own peaks: the smallest ratio is 1.000. So the search finds the optimum here too, and this is a check of it as well.
-- For 3 of the 764 optima (P2 with T = 0.02, PID), the peaks with the exact delay are more than 0.5% over the limit even with a Padé approximation of order 12.
+- For 4 of the 764 optima (P2 with T = 0.02 and 0.05, PID), `pidtune` was asked for a limit up to 2.4% lower, so that the peaks with the exact delay met the limit.
 - The whole batch takes about 4 minutes with 4 jobs on an M-series Mac.
 
 **The trade-off of τc.** With `--sweep`, the script varies τc from θ/2 to 3θ on four processes and the motor, and compares each design with the optimum at its own peaks:

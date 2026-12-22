@@ -27,6 +27,8 @@ from rtcbook.tuning.optimal import RandomNoise, least_error, load_error
 KINDS = ("PI", "PID")
 RULES = ("SIMC", "iSIMC", "AMIGO")
 HIGHEST = 2.0  # the highest limit pidtune takes; above it, least_error is called directly
+OVER = 1.001  # an optimum's exact peaks may exceed its limit by this factor, the search's own tolerance
+ATTEMPTS = 8  # designs per optimum: Padé orders 6 and 12, then lower limits
 L1 = (0.01, 0.02, 0.05, 0.1, 0.3, 0.5, 0.7, 0.9, 1.0)  # the book's values for P6 and P7
 
 
@@ -78,25 +80,32 @@ def design(rule, P, kind, delay, tau_c=None):
 def optimum(num, den, lags, delay, kind, limit):
     """The least load error at peaks of at most ``limit``, judged with the
     exact delay: pidtune with a Padé order of 6, then 12 if the exact peaks
-    are over the limit; above 2, least_error itself."""
-    out = {"limit": limit, "direct": limit > HIGHEST}
-    for order in (6, 12):
+    are over the limit, and then with the limit it is asked for lowered by
+    the excess until they are not; above 2, least_error itself."""
+    out = {"limit": limit}
+    asked, order = limit, 6
+    for _ in range(ATTEMPTS):
         plant = pade(num, den, delay, order)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
             try:
-                if limit > HIGHEST:
-                    C = least_error(plant, kind.lower(), limit)
+                if asked > HIGHEST:
+                    C = least_error(plant, kind.lower(), asked)
                     if C is None:
-                        return {**out, "error": "no design"}
+                        return {**out, "direct": True, "error": "no design"}
                 else:
-                    C = pidtune(plant, kind, Ms=limit)
+                    C = pidtune(plant, kind, Ms=asked)
             except ValueError as error:
-                return {**out, "error": str(error)}
+                return {**out, "direct": asked > HIGHEST, "error": str(error)}
         Ms, Mt = peaks(num, den, delay, C)
-        out.update(order=order, kind=C.kind, gains=(C.Kp, C.Ki, C.Kd), Ms=Ms, Mt=Mt)
-        if not delay or max(Ms, Mt) <= 1.005 * limit:
+        out.update(order=order, asked=asked, direct=asked > HIGHEST, kind=C.kind, gains=(C.Kp, C.Ki, C.Kd), Ms=Ms, Mt=Mt)
+        excess = max(Ms, Mt) / limit
+        if not delay or excess <= OVER:
             break
+        if order == 6:
+            order = 12
+        else:
+            asked /= excess
     out["iae"] = exact_load_error(num, den, lags, delay, C)
     return out
 
@@ -255,11 +264,13 @@ def report(results):
                 cells.append(f"{np.median(q):7.2f}" if q else f"{'-':>7}")
             print(f"{rule + ' ' + kind:12}" + "".join(cells))
     direct = sum(r[rule]["optimum"]["direct"] for r in results for rule in RULES if "optimum" in r.get(rule, {}))
-    over = [(r["family"], r["parameters"], r["kind"], rule) for r in results for rule in RULES
-            if "optimum" in r.get(rule, {}) and "Ms" in r[rule]["optimum"]
-            and max(r[rule]["optimum"]["Ms"], r[rule]["optimum"]["Mt"]) > 1.005 * r[rule]["optimum"]["limit"]]
+    optima = [(r["family"], r["parameters"], r["kind"], rule, r[rule]["optimum"]) for r in results for rule in RULES
+              if "Ms" in r.get(rule, {}).get("optimum", {})]
+    over = [o[:4] for o in optima if max(o[4]["Ms"], o[4]["Mt"]) > OVER * o[4]["limit"]]
+    lowered = [(o[:4], round(o[4]["asked"] / o[4]["limit"], 4)) for o in optima if o[4]["asked"] < o[4]["limit"]]
     print(f"\nOptima above a peak of {HIGHEST:g}, from least_error directly: {direct}. Optima over their limit by more than "
-          f"0.5% with the exact delay: {len(over)} {over[:5] if over else ''}")
+          f"{100 * (OVER - 1):g}% with the exact delay: {len(over)} {over[:5] if over else ''}. Optima for which pidtune "
+          f"was asked for a lower limit: {len(lowered)} {lowered[:8] if lowered else ''}")
 
 
 def report_sweep(sweep):
