@@ -457,4 +457,13 @@ def test_amigo_warns_about_a_pade_factor():
 
 def test_amigo_cites_the_papers_its_rules_come_from():
     C = quiet(amigo, 1 / (s + 1)**4, "PI")
-    assert {rules.REFERENCES["hagglund2002"], rules.REFERENCES["astrom2004"]} <= set(C.references)
+    assert {rules.REFERENCES["hagglund2002"], rules.REFERENCES["astrom2004step"]} <= set(C.references)
+
+
+def test_reference_keys_are_unique():
+    # A repeated key in the REFERENCES literal silently replaces the earlier entry
+    import re
+    from pathlib import Path
+    text = Path(rules.__file__).with_name("references.py").read_text()
+    keys = re.findall(r'^    "([a-z0-9]+)": Reference\(', text, flags=re.M)
+    assert len(keys) == len(set(keys)), sorted(k for k in set(keys) if keys.count(k) > 1)

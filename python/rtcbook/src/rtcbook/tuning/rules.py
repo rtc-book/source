@@ -580,8 +580,8 @@ def amigo(P, kind, *, delay=0.0, T=None, N=10.0) -> TunedPID:
     citation += ", with eq. 7.18 and p. 252 for the filter," if C.kind == "pidf" else ","
     citation += " eq. 7.1 for alpha and section 2.7 for the 63% rule"
     citation += (f"; the rules were first published in {REFERENCES['hagglund2002'].short} and "
-                 f"{REFERENCES['astrom2004'].short}")
-    keys = ["astrom2006", "hagglund2002", "astrom2004"]
+                 f"{REFERENCES['astrom2004step'].short}")
+    keys = ["astrom2006", "hagglund2002", "astrom2004step"]
     if equation == "7.8":
         citation += f"; {REFERENCES['garpinger2015'].short}, eq. 4.12"
         keys.append("garpinger2015")
