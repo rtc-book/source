@@ -12,7 +12,8 @@ from rtcbook import parameters
 from rtcbook.tuning import rules
 from rtcbook.tuning.margins import check_loop
 from rtcbook.tuning.noise import Program
-from rtcbook.tuning.rules import _simc_gains, simc
+from rtcbook.tuning.models import STEP_RULE, Model
+from rtcbook.tuning.rules import _amigo_pi, _amigo_pid, _amigo_sotd, _simc_gains, amigo, simc
 
 s = ct.tf("s")
 
@@ -222,10 +223,155 @@ def test_state_space_gives_the_same_design():
 
 
 def test_exported():
-    assert rtcbook.simc is simc
+    assert rtcbook.simc is simc and rtcbook.amigo is amigo
 
 
 def test_docstring_examples():
     result = doctest.testmod(rules)
     assert result.failed == 0 and result.attempted > 0
 
+
+# --- AMIGO: the formulas, with the book's rounded parameters ------------------
+
+@pytest.mark.parametrize("K, L, T, PI, PID", [
+    (1, 0.075, 1.04, (4.13, 0.539), (6.44, 0.361, 0.0367)),  # Example 7.1
+    (1, 1.42, 2.90, (0.414, 2.66), (1.12, 2.40, 0.619)),  # Example 7.2
+    (1, 1.01, 0.0932, (0.1752, 0.367), (0.242, 0.474, 0.119)),  # Example 7.3; Ti 0.367, not the printed 0.360
+    (1, 1, 1000, (349.15, 13.196), None),  # Example 7.5
+    (1, 1, 500, None, (225.2, 7.85, 0.50)),  # Garpinger (2009), section 3.1
+])
+def test_amigo_step_rules(K, L, T, PI, PID):
+    model = Model("first order", K, L, (T,), method=STEP_RULE)
+    if PI:
+        assert _amigo_pi(model) == approx(PI, rel=5e-3)
+    if PID:
+        assert _amigo_pid(model) == approx(PID, rel=5e-3)
+
+
+def test_integrating_rules():
+    model = Model("integrating", 2.0, 0.5, method=STEP_RULE)
+    assert _amigo_pi(model) == approx((0.35 / (2.0 * 0.5), 13.4 * 0.5))  # eq. 7.6
+    assert _amigo_pid(model) == approx((0.45 / (2.0 * 0.5), 8 * 0.5, 0.5 * 0.5))  # eq. 7.8, K corrected to 0.45/(Kv L)
+
+
+@pytest.mark.parametrize("T1, T2, L1, expect", [
+    (0.980, 0.108, 0.010, (59.6, 0.127, 0.0523)),  # Example 7.1
+    (1.73, 1.73, 1.05, (1.150, 2.273, 1.151)),  # Example 7.2: not the printed Ti 2.17 and Td 1.32
+    (0.05, 0.05, 1.0, (0.2175, 0.4518, 0.129)),  # Example 7.3
+])
+def test_amigo_sotd_rule(T1, T2, L1, expect):
+    K, ki, kd = _amigo_sotd(Model("second order", 1.0, L1, (T1, T2)))
+    assert (K, K / ki, kd / K) == approx(expect, rel=5e-3)
+
+
+def test_amigo_sotd_integrating_limit():
+    K, ki, kd = _amigo_sotd(Model("integrating with a lag", 2.0, 0.5, (0.25,)))  # eq. 7.15
+    assert (K, ki, kd) == approx(((0.37 / 0.5 + 0.02 * 0.25 / 0.25) / 2, (0.03 / 0.25 + 0.0012 * 0.25 / 0.125) / 2,
+                                  (0.16 + 0.28 * 0.25 / 0.5) / 2))
+
+
+# --- AMIGO: on the full plants --------------------------------------------------
+
+EX71 = 1 / ((s + 1) * (0.1 * s + 1) * (0.01 * s + 1) * (0.001 * s + 1))
+EX73 = 1 / (0.05 * s + 1)**2  # with a delay of 1
+
+
+@pytest.mark.parametrize("P, delay, kind, Ms", [
+    (EX71, 0, "PI", 1.370),
+    (E4, 0, "PI", 1.317),
+    (E4, 0, "PID", 1.612),
+    (EX73, 1, "PI", 1.455),
+    (EX73, 1, "PID", 1.425),
+])
+def test_amigo_robustness_on_the_full_plant(P, delay, kind, Ms):
+    C = quiet(amigo, P, kind, delay=delay)
+    assert C.Ms == approx(Ms, abs=0.01) and C.rule == "AMIGO"
+
+
+def test_pid_between_0_3_and_0_5_warns():
+    with pytest.warns(UserWarning, match="15%"):
+        amigo(E4, "PID")
+
+
+def test_motor_gets_a_usable_pid(motor):
+    C = quiet(amigo, motor, "PIDF", T=0.005)
+    assert C.filter == "measurement" and C.Ki > 1 and "eq. 7.15" in C.citation
+    assert 1.4 < program_peak(C, motor, 0.005) < 1.9
+
+
+def test_sotd_rule_below_0_3():
+    C = quiet(amigo, EX71, "PID")
+    assert "eqs. 7.13-7.14" in C.citation and C.model.method == "Skogestad's half rule"
+
+
+def test_complex_poles_fall_back_to_7_7():
+    P9 = 1 / ((s + 1) * ((0.1 * s)**2 + 1.4 * 0.1 * s + 1))
+    with pytest.warns(UserWarning, match="conservative"):
+        C = amigo(P9, "PID")
+    assert "eq. 7.7" in C.citation
+
+
+def test_no_delay_in_the_half_rule_model_falls_back_to_7_7():
+    # A plant of second order is its own half-rule model, with L1 = 0, where eqs. 7.13-7.15 divide by L1.
+    with pytest.warns(UserWarning, match="conservative"):
+        C = amigo(E1, "PID")
+    assert "eq. 7.7" in C.citation
+    with pytest.warns(UserWarning, match="conservative"):
+        assert "eq. 7.8" in amigo(1 / (s * (s + 1)), "PIDF").citation
+
+
+def test_not_monotone_is_refused():
+    with pytest.raises(ValueError, match="pidtune"):
+        amigo(1 / (s**2 + 0.2 * s + 1), "PI")
+
+
+def test_pi_ti_long_below_0_1_warns():
+    with pytest.warns(UserWarning, match="Ti is too long"):
+        amigo(1 / (1000 * s + 1), "PI", delay=1.0)
+
+
+def test_setpoint_weight_is_noted():
+    C = quiet(amigo, EX73, "PID", delay=1.0)
+    assert any("b = 1" in note and "isn't applied" in note for note in C.notes)
+
+
+def test_amigo_filter_iteration_settles(motor):
+    C = quiet(amigo, motor, "PIDF", T=0.005)
+    unfiltered = _amigo_sotd(C.model)
+    assert C.Tf == approx(unfiltered[2] / unfiltered[0] / 10, rel=1e-9)
+
+
+def test_amigo_report():
+    text = quiet(amigo, E4, "PI").report()
+    assert text.startswith("Asked for a PI by AMIGO, got a PI.\n")
+    assert "Model: K 1, L 1.43, T 2.93, tau 0.33 (Åström and Hägglund's 63% rule" in text
+
+
+# --- AMIGO: what a user might give it -------------------------------------------
+
+def test_amigo_needs_a_delay():
+    with pytest.raises(ValueError, match="T or delay"):
+        amigo(1 / (s + 1), "PI")
+
+
+def test_amigo_negative_gain():
+    with pytest.raises(ValueError, match="negate"):
+        amigo(-E1, "PI", delay=0.1)
+
+
+@pytest.mark.parametrize("P, kind, options", [
+    (ct.tf(1, [1, -0.5], 0.1), "PI", {}),
+    (ct.tf([[[1], [1]]], [[[1, 1], [1, 2]]]), "PI", {}),
+    (E1, "PD", {"delay": 0.1}),
+    (E1, "PIDF", {"delay": 0.1, "N": 0}),
+    (1 / (s - 1), "PI", {"delay": 0.1}),
+    (E1, "PID", {"T": 0.01}),
+])
+def test_amigo_wrong_inputs(P, kind, options):
+    with pytest.raises(ValueError):
+        amigo(P, kind, **options)
+
+
+def test_amigo_state_space_gives_the_same_design():
+    a, b = amigo(ct.ss(E4), "PI"), amigo(E4, "PI")
+    assert (a.Kp, a.Ki) == (approx(b.Kp), approx(b.Ki))

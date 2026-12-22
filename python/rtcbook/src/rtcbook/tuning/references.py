@@ -95,6 +95,10 @@ REFERENCES: dict[str, Reference] = {
         "Analysis and Design of Software-Based Optimal PID Controllers",
         "Doctoral thesis, Lund University", "https://lucris.lub.lu.se/ws/files/3650342/5275184.pdf"),
     # Tuning rules
+    "astrom2006": Reference(
+        "Åström, K. J. & Hägglund, T.", 2006,
+        "Advanced PID Control",
+        "ISA, Research Triangle Park, NC", "https://www.isa.org/products/advanced-pid-control"),
     "skogestad2003": Reference(
         "Skogestad, S.", 2003,
         "Simple analytic rules for model reduction and PID controller tuning",

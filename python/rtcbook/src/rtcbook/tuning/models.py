@@ -250,12 +250,20 @@ def step_model(P, delay: float = 0.0, T: float | None = None) -> Model:
     citation = "Åström & Hägglund (2006), section 2.7, and eq. 7.1 for alpha"
     if integrators:
         H = (num, np.polydiv(den, [1.0, 0.0])[0])  # s P, which settles
+        if len(H[0]) > len(H[1]):
+            raise ValueError("P has an integrator and as many zeros as poles, so its step response jumps at once and "
+                             "then ramps; the 63% rule has no model for that. pidtune can design for such plants")
+    sign = float(np.sign(num[-1] / (H[1] if integrators else den)[-1]))
+    if sign < 0:  # fit -P, whose response rises, and give the model P's sign
+        model = step_model(-P, delay, T)
+        return Model(model.form, -model.gain, model.delay, model.lags, model.method, model.citation, model.alpha)
+    if integrators:
         response = _Response(*H)
         Kv = response.final
         steepest = response.peak_step()  # the steepest slope of P's response is the peak of s P's
         if steepest[1] <= Kv * (1 + 1e-6):  # the tangent at infinity
             n, d = H
-            L = d[-2] / d[-1] - (n[-2] / n[-1] if len(n) > 1 else 0.0)  # the average residence time of s P
+            L = (d[-2] / d[-1] if len(d) > 1 else 0.0) - (n[-2] / n[-1] if len(n) > 1 else 0.0)  # residence time of s P
         else:
             t, slope = steepest
             L = t - _Response(num, den, integrating=True).step(t) / slope
@@ -447,7 +455,7 @@ def _real(roots: np.ndarray, what: str, complex_ok: bool) -> tuple[list[float], 
             other.append(complex(r))
         else:
             raise ValueError(f"P has complex {what} at s = {r.real:.4g} ± {abs(r.imag):.4g}j, and the half rule has no "
-                             f"rule for complex {what}")
+                             f"rule for complex {what}. pidtune can design for such plants")
     return real, other
 
 

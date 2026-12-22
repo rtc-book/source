@@ -153,3 +153,25 @@ def test_str_of_a_step_model():
 def test_step_model_refusals(P, message):
     with pytest.raises(ValueError, match=message):
         step_model(P)
+
+
+def test_negative_gain_keeps_its_sign():
+    model = step_model(-1 / (s + 1)**4)
+    assert (model.K, model.L, model.T) == (approx(-1), approx(1.4254, rel=5e-3), approx(2.9266, rel=5e-3))
+    assert step_model(-1 / (s * (0.7 * s + 1)), delay=0.3).Kv == approx(-1)
+
+
+def test_pure_integrator():
+    model = step_model(2 / s, delay=0.5)
+    assert (model.form, model.Kv, model.L) == ("integrating", approx(2), approx(0.5))
+
+
+def test_integrator_with_a_jump_is_refused():
+    # (-s + 1)/s jumps to -1 at once and then ramps, so the 63% rule has no model for it.
+    with pytest.raises(ValueError, match="jumps"):
+        step_model((-s + 1) / s)
+
+
+def test_rule_errors_suggest_pidtune():
+    with pytest.raises(ValueError, match="pidtune"):
+        half_rule(1 / ((s + 1) * (s**2 + 0.2 * s + 1)), 1)
