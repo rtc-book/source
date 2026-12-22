@@ -1,9 +1,10 @@
 """The simple models the tuning rules assume, and how they are found."""
 import control as ct
+import numpy as np
 import pytest
 from pytest import approx
 
-from rtcbook.tuning.models import Model, half_rule
+from rtcbook.tuning.models import Model, half_rule, step_model
 
 s = ct.tf("s")
 
@@ -108,3 +109,47 @@ def test_names_of_the_parameters():
     model = half_rule(E2, 2)
     assert (model.k, model.theta, model.tau1, model.tau2, model.integrators) == (model.gain, model.delay, approx(2), approx(1.2), 0)
     assert isinstance(model, Model) and "Skogestad (2003)" in model.citation
+
+
+# --- the 63% rule -----------------------------------------------------------
+
+@pytest.mark.parametrize("P, delay, L, T", [
+    (1 / ((s + 1) * (0.1 * s + 1) * (0.01 * s + 1) * (0.001 * s + 1)), 0, 0.0752, 1.0412),  # Example 7.1
+    (1 / (s + 1)**4, 0, 1.4254, 2.9266),  # Example 7.2
+    (1 / (0.05 * s + 1)**2, 1.0, 1.0141, 0.0932),  # Example 7.3
+])
+def test_63_percent_rule_matches_the_computed_fits(P, delay, L, T):
+    model = step_model(P, delay=delay)
+    assert (model.form, model.K, model.L, model.T) == ("first order", approx(1), approx(L, rel=5e-3), approx(T, rel=5e-3))
+    assert model.alpha == approx(1, abs=1e-6)
+
+
+def test_63_percent_rule_on_a_known_response():
+    # 1/(s + 1)^4: the steepest slope is at t = 3, where y = 1 - 13 e^-3 and the slope is 4.5 e^-3.
+    model = step_model(1 / (s + 1)**4)
+    assert model.L == approx(3 - (np.exp(3) - 13) / 4.5, rel=1e-9)
+
+
+def test_integrating_plant():
+    model = step_model(1 / (s * (0.7 * s + 1)), delay=0.3)
+    assert (model.form, model.Kv, model.L, model.tau) == ("integrating", approx(1), approx(1.0, rel=1e-9), 0.0)
+
+
+def test_sample_period_shifts_the_response():
+    model, later = step_model(1 / (s + 1)**4), step_model(1 / (s + 1)**4, T=0.1)
+    assert (later.L - model.L, later.T) == (approx(0.05, rel=1e-6), approx(model.T, rel=1e-9))
+
+
+def test_monotonicity_index():
+    assert step_model(1 / (s**2 + 0.2 * s + 1)).alpha < 0.8
+    assert step_model(1 / ((s + 1) * ((0.5 * s)**2 + 0.7 * s + 1))).alpha >= 0.8  # family P9 of the test batch
+
+
+def test_str_of_a_step_model():
+    assert str(step_model(1 / (s + 1)**4)) == "K 1, L 1.43, T 2.93, tau 0.33"
+
+
+@pytest.mark.parametrize("P, message", [(1 / (s - 1), "unstable"), (1 / s**2, "two"), (s / (s + 1)**2, "zero at s = 0")])
+def test_step_model_refusals(P, message):
+    with pytest.raises(ValueError, match=message):
+        step_model(P)

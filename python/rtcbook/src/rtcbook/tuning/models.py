@@ -17,10 +17,12 @@ from dataclasses import dataclass
 
 import control as ct
 import numpy as np
+from scipy.linalg import expm
+from scipy.optimize import brentq, minimize_scalar
 
 from .margins import as_tf
 
-__all__ = ["Model", "half_rule"]
+__all__ = ["Model", "half_rule", "step_model"]
 
 FORMS = ("delay", "first order", "second order", "integrating", "integrating with a lag", "double integrating")
 HALF_RULE = "Skogestad's half rule"
@@ -206,6 +208,138 @@ def half_rule(P, order: int, tau_c: float | None = None, delay: float = 0.0, T: 
     if left:
         citation += "; Skogestad & Grimholt (2012), eq. 5.15"
     return Model(form, float(k), float(theta), tuple(model_lags), HALF_RULE, citation)
+
+
+def step_model(P, delay: float = 0.0, T: float | None = None) -> Model:
+    """Fit AMIGO's model to the step response of ``P`` by the 63% rule.
+
+    For a plant that settles, the model is ``K e^(-L s)/(T s + 1)``: K is the
+    final value, L is where the steepest tangent of the step response crosses
+    its starting level, and L + T is when the response reaches 63% (1 - 1/e)
+    of its final value. For a plant with one integrator, the model is
+    ``Kv e^(-L s)/s``: Kv is the steepest slope, and L is where that tangent
+    crosses zero. Åström & Hägglund (2006), section 2.7. The response is
+    computed exactly, so a delay only shifts it.
+
+    The model's ``alpha`` is the monotonicity index of eq. 7.1: the integral
+    of the impulse response over the integral of its absolute value. AMIGO's
+    rules hold for ``alpha`` of 0.8 or more.
+
+    Parameters
+    ----------
+    P : TransferFunction or StateSpace
+        The plant, continuous-time, with one input and one output. It must be
+        stable, or have one integrator and be stable otherwise.
+    delay : float, optional
+        A delay of ``P``, in seconds.
+    T : float, optional
+        The sample period of a program, in seconds. Half of it adds to L.
+
+    Returns
+    -------
+    Model
+    """
+    _, delay, T = _check(tau_c=None, delay=delay, T=T)
+    _, integrators, _, _, _ = _factors(P, complex_ok=True)
+    if integrators > 1:
+        raise ValueError("P has two or more integrators; AMIGO has no rule for that")
+    G = _plant(P)
+    num = np.trim_zeros(np.atleast_1d(np.squeeze(G.num[0][0])).astype(float), "f")
+    den = np.trim_zeros(np.atleast_1d(np.squeeze(G.den[0][0])).astype(float), "f")
+    shift = delay + (T / 2 if T else 0.0)
+    citation = "Åström & Hägglund (2006), section 2.7, and eq. 7.1 for alpha"
+    if integrators:
+        H = (num, np.polydiv(den, [1.0, 0.0])[0])  # s P, which settles
+        response = _Response(*H)
+        Kv = response.final
+        steepest = response.peak_step()  # the steepest slope of P's response is the peak of s P's
+        if steepest[1] <= Kv * (1 + 1e-6):  # the tangent at infinity
+            n, d = H
+            L = d[-2] / d[-1] - (n[-2] / n[-1] if len(n) > 1 else 0.0)  # the average residence time of s P
+        else:
+            t, slope = steepest
+            L = t - _Response(num, den, integrating=True).step(t) / slope
+        return Model("integrating", float(Kv), float(max(L, 0.0) + shift), (), STEP_RULE, citation, response.alpha())
+    response = _Response(num, den)
+    K = response.final
+    t, slope = response.steepest()
+    L = max(t - response.step(t) / slope, 0.0)
+    T63 = response.reach((1 - np.exp(-1)) * K)
+    return Model("first order", float(K), float(L + shift), (float(max(T63 - L, 0.0)),), STEP_RULE, citation,
+                 response.alpha())
+
+
+class _Response:
+    """The exact step and impulse responses of ``num/den``, from the matrix
+    exponential, which needs no inverse of A, so an integrator is fine."""
+
+    def __init__(self, num, den, integrating: bool = False):
+        A, B, C, D = (np.atleast_2d(np.asarray(x, dtype=float)) for x in ct.ssdata(ct.tf2ss(num, den)))
+        self.A, self.B, self.C, self.D = A, B, C, float(D[0, 0]) if D.size else 0.0
+        n = len(A)
+        self.n = n
+        self.final = float(np.polyval(num, 0) / np.polyval(den, 0)) if not integrating else np.nan
+        poles = np.linalg.eigvals(A) if n else np.array([])
+        moving = poles[np.abs(poles) > 1e-12 * np.max(np.abs(poles), initial=1.0)]
+        slowest = 1 / np.min(-moving.real) if len(moving) else 1.0
+        fastest = 1 / np.max(np.abs(moving)) if len(moving) else 1.0
+        self.end = slowest * (40 + 2 * n)
+        self.t = np.unique(np.concatenate([[0.0], np.geomspace(1e-3 * fastest, self.end, 4000),
+                                           np.linspace(0, self.end, 4000)]))
+
+    def _at(self, t: float) -> tuple[float, float]:
+        """The step and impulse responses at ``t``."""
+        n = self.n
+        if not n:
+            return self.D, 0.0
+        M = np.zeros((n + 1, n + 1))
+        M[:n, :n], M[:n, n:] = self.A, self.B
+        E = expm(M * t)
+        return float((self.C @ E[:n, n])[0] + self.D), float((self.C @ E[:n, :n] @ self.B[:, 0])[0])
+
+    def step(self, t: float) -> float:
+        return self._at(t)[0]
+
+    def _grid(self) -> tuple[np.ndarray, np.ndarray]:
+        if not hasattr(self, "_values"):
+            values = np.array([self._at(t) for t in self.t])
+            self._values = values[:, 0], values[:, 1]
+        return self._values
+
+    def _refine(self, f, i: int) -> tuple[float, float]:
+        """The maximum of ``f`` near the grid point ``i``."""
+        lo, hi = self.t[max(i - 1, 0)], self.t[min(i + 1, len(self.t) - 1)]
+        if hi <= lo:
+            return float(self.t[i]), f(self.t[i])
+        best = minimize_scalar(lambda t: -f(t), bounds=(lo, hi), method="bounded", options={"xatol": 1e-12 * self.end})
+        t = float(best.x) if -best.fun >= f(self.t[i]) else float(self.t[i])
+        return t, f(t)
+
+    def steepest(self) -> tuple[float, float]:
+        """When the step response rises fastest, and its slope then."""
+        if not self.n:
+            return 0.0, np.inf
+        return self._refine(lambda t: self._at(t)[1], int(np.argmax(self._grid()[1])))
+
+    def peak_step(self) -> tuple[float, float]:
+        """When the step response is highest, and its value then."""
+        if not self.n:
+            return 0.0, self.D
+        return self._refine(self.step, int(np.argmax(self._grid()[0])))
+
+    def reach(self, level: float) -> float:
+        """When the step response first reaches ``level``."""
+        y = self._grid()[0]
+        if y[0] >= level:
+            return 0.0
+        i = int(np.argmax(y >= level))
+        return float(brentq(lambda t: self.step(t) - level, self.t[i - 1], self.t[i], xtol=1e-14 * self.end))
+
+    def alpha(self) -> float:
+        """The monotonicity index of Åström & Hägglund (2006), eq. 7.1."""
+        h = self._grid()[1]
+        total = abs(self.D) + np.trapezoid(np.abs(h), self.t)
+        return float(abs(self.D + np.trapezoid(h, self.t)) / total) if total else 1.0
 
 
 def _check(**values) -> list:
