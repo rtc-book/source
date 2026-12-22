@@ -1,0 +1,350 @@
+"""The simple models that tuning rules assume, and how a plant is reduced to
+them.
+
+A tuning rule such as SIMC or AMIGO is a few formulas on a model with a gain,
+a delay and one or two lags. Each method also says how to get that model from
+a plant, and the rule is only as good as that step:
+
+- :func:`half_rule`: Skogestad's half rule, for SIMC;
+- :func:`step_model`: the 63% rule on the step response, for AMIGO.
+
+Both return a :class:`Model`.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import control as ct
+import numpy as np
+
+from .margins import as_tf
+
+__all__ = ["Model", "half_rule"]
+
+FORMS = ("delay", "first order", "second order", "integrating", "integrating with a lag", "double integrating")
+HALF_RULE = "Skogestad's half rule"
+STEP_RULE = "Åström and Hägglund's 63% rule"
+_INTEGRATORS = {"integrating": 1, "integrating with a lag": 1, "double integrating": 2}
+_CLUSTER = 0.05  # roots this close, relative to their size, are one repeated root
+_REAL = 0.999  # a complex pair damped at least this much counts as two real roots
+_ITERATIONS = 50
+
+
+@dataclass(frozen=True)
+class Model:
+    """A simple model of a plant: a gain, a delay, and lags or integrators.
+
+    ``form`` is one of ``"delay"`` (``k e^(-theta s)``), ``"first order"``,
+    ``"second order"``, ``"integrating"`` (``k' e^(-theta s)/s``),
+    ``"integrating with a lag"`` and ``"double integrating"``
+    (``k'' e^(-theta s)/s^2``).
+
+    Attributes
+    ----------
+    form : str
+        The model's form.
+    gain : float
+        k, or k' for one integrator and k'' for two.
+    delay : float
+        The delay in seconds: theta for the half rule, L for the 63% rule.
+    lags : tuple of float
+        The time constants in seconds, largest first.
+    method : str
+        How the model was found.
+    citation : str
+        Where that method is published.
+    alpha : float or None
+        The monotonicity index of the step response, for the 63% rule.
+    """
+
+    form: str
+    gain: float
+    delay: float
+    lags: tuple[float, ...] = ()
+    method: str = HALF_RULE
+    citation: str = ""
+    alpha: float | None = None
+
+    def __post_init__(self):
+        if self.form not in FORMS:
+            raise ValueError(f"form must be one of {FORMS}, not {self.form!r}")
+        object.__setattr__(self, "lags", tuple(float(t) for t in self.lags))
+
+    @property
+    def integrators(self) -> int:
+        """How many poles the model has at s = 0."""
+        return _INTEGRATORS.get(self.form, 0)
+
+    @property
+    def theta(self) -> float:
+        """The delay, in SIMC's name for it."""
+        return self.delay
+
+    @property
+    def L(self) -> float:
+        """The delay, in AMIGO's name for it."""
+        return self.delay
+
+    @property
+    def k(self) -> float:
+        """The gain, in SIMC's name for it (k' or k'' with integrators)."""
+        return self.gain
+
+    @property
+    def K(self) -> float:
+        """The gain, in AMIGO's name for it."""
+        return self.gain
+
+    @property
+    def Kv(self) -> float:
+        """The gain of an integrating model, in AMIGO's name for it."""
+        return self.gain
+
+    @property
+    def tau1(self) -> float | None:
+        """The larger lag of a model without integrators."""
+        return self.lags[0] if self.lags and not self.integrators else None
+
+    @property
+    def tau2(self) -> float | None:
+        """The second lag; for an integrating model with a lag, its lag."""
+        if self.form == "integrating with a lag":
+            return self.lags[0]
+        return self.lags[1] if len(self.lags) > 1 else None
+
+    @property
+    def T(self) -> float | None:
+        """The lag of a first-order model, in AMIGO's name for it."""
+        return self.lags[0] if self.lags else None
+
+    @property
+    def tau(self) -> float:
+        """The normalized delay ``L/(L + T)``: 0 for an integrating model, 1
+        for a pure delay."""
+        if self.integrators:
+            return 0.0
+        total = self.delay + (self.lags[0] if self.lags else 0.0)
+        return self.delay / total if total else float("nan")
+
+    def __str__(self) -> str:
+        if self.method == STEP_RULE:
+            if self.integrators:
+                return f"Kv {self.gain:.3g}, L {self.delay:.3g}"
+            return f"K {self.gain:.3g}, L {self.delay:.3g}, T {self.T:.3g}, tau {self.tau:.2g}"
+        parts = [f"k{chr(39) * self.integrators} {self.gain:.4g}", f"theta {self.delay:.4g}"]
+        names = ("tau2",) if self.form == "integrating with a lag" else ("tau1", "tau2")
+        parts += [f"{name} {lag:.4g}" for name, lag in zip(names, self.lags)]
+        return ", ".join(parts)
+
+
+def half_rule(P, order: int, tau_c: float | None = None, delay: float = 0.0, T: float | None = None) -> Model:
+    """Reduce ``P`` to a model of first or second order by Skogestad's half
+    rule.
+
+    The largest lag that is left out is split evenly between the delay and the
+    smallest lag kept. The smaller lags, the delay, half a sample period, and
+    the zeros in the right half plane all add to the delay. Zeros in the left
+    half plane are first approximated with a nearby lag by rules T1 to T3.
+    Skogestad (2003), eqs. 10-12, with the correction of Skogestad & Grimholt
+    (2012), eq. 5.15, that puts ``tau_c`` in place of theta in rules T1 to T3.
+
+    Parameters
+    ----------
+    P : TransferFunction or StateSpace
+        The plant, continuous-time, with one input and one output. Its poles
+        must be stable or at s = 0, and its poles and zeros real.
+    order : int
+        1 for SIMC's PI and 2 for its PID. An integrator counts as a lag that
+        is always kept.
+    tau_c : float, optional
+        SIMC's closed-loop time constant, in seconds, which rules T1 to T3
+        use. By default it is the model's own theta.
+    delay : float, optional
+        A delay of ``P``, in seconds.
+    T : float, optional
+        The sample period of a program, in seconds. Half of it adds to the
+        delay.
+
+    Returns
+    -------
+    Model
+    """
+    if order not in (1, 2):
+        raise ValueError(f"order must be 1 or 2, not {order!r}")
+    tau_c, delay, T = _check(tau_c=tau_c, delay=delay, T=T)
+    gain, integrators, lags, left, right = _factors(P)
+    if integrators > 2:
+        raise ValueError("P has three or more integrators; SIMC has no rule for that")
+    if integrators == 2 and order == 1:
+        raise ValueError("P has two integrators; SIMC's rule for them is a PID, from a model of order two")
+    base = delay + (T / 2 if T else 0.0) + float(sum(right))
+    lags = sorted(lags, reverse=True)
+
+    def reduced(c):
+        k, kept = gain, lags
+        for T0 in sorted(left, reverse=True):
+            k, kept = _approximate(T0, k, kept, c)
+        return (k, *_split(integrators, kept, base, order))
+
+    # Rules T1 to T3 depend on theta, so theta is iterated. Where two values are both consistent, the start from
+    # the model without the zeros' approximations finds the larger; a cycle takes its largest. Given tau_c, or
+    # without zeros in the left half plane, one pass is enough.
+    if tau_c is not None or not left:
+        k, form, theta, model_lags = reduced(tau_c)
+    else:
+        seen = [_split(integrators, lags, base, order)[1]]
+        for _ in range(_ITERATIONS):
+            k, form, theta, model_lags = reduced(seen[-1])
+            match = [i for i, old in enumerate(seen) if abs(theta - old) <= 1e-12 * max(abs(theta), 1e-300)]
+            if match:
+                if match[0] < len(seen) - 1:
+                    k, form, theta, model_lags = reduced(max(seen[match[0]:]))
+                break
+            seen.append(theta)
+    citation = "Skogestad (2003), eqs. 10-12"
+    if left:
+        citation += "; Skogestad & Grimholt (2012), eq. 5.15"
+    return Model(form, float(k), float(theta), tuple(model_lags), HALF_RULE, citation)
+
+
+def _check(**values) -> list:
+    """The arguments as floats: ``delay`` at least 0, the others above 0 or
+    ``None``."""
+    out = []
+    for name, value in values.items():
+        if value is None and name != "delay":
+            out.append(None)
+            continue
+        value = float(value)
+        if not np.isfinite(value) or value < 0 or (value == 0 and name != "delay"):
+            raise ValueError(f"{name} must be a finite number {'>= 0' if name == 'delay' else '> 0'}")
+        out.append(value)
+    return out
+
+
+def _approximate(T0: float, k: float, lags: list[float], c: float) -> tuple[float, list[float]]:
+    """Rules T1 to T3 for the zero ``(T0 s + 1)``, with ``c`` in place of
+    theta: the new gain and lags."""
+    larger = [t for t in lags if t >= T0]
+    smaller = [t for t in lags if t < T0]
+    a = min(larger) if larger else None
+    b = max(smaller) if smaller else None
+    if a is None and b is None:
+        raise ValueError(f"P has a zero at s = {-1 / T0:.4g} and no lag for the half rule to pair it with")
+    lags = list(lags)
+    if b is not None and (a is None or (T0 / b < a / T0 and T0 / b < 1.6)):
+        lags.remove(b)
+        if b >= c:  # T1
+            k *= T0 / b
+        elif T0 >= c:  # T1a
+            k *= T0 / c
+        # T1b: the pair counts as 1
+    else:
+        lags.remove(a)
+        if T0 >= 5 * c:  # T2
+            k *= T0 / a
+        else:  # T3
+            shorter = min(a, 5 * c)
+            k *= shorter / a
+            if shorter > T0:
+                lags.append(shorter - T0)
+    return k, sorted(lags, reverse=True)
+
+
+def _split(integrators: int, lags: list[float], base: float, order: int) -> tuple[str, float, list[float]]:
+    """The half rule on lags that are largest first: the form, theta and the
+    lags kept, largest first."""
+    keep = order - integrators
+    kept, rest = list(lags[:keep]), list(lags[keep:])
+    theta = base
+    if rest:
+        half = rest[0] / 2
+        theta += half + float(sum(rest[1:]))
+        if kept:
+            kept[-1] += half
+    kept.sort(reverse=True)
+    if integrators == 2:
+        form = "double integrating"
+    elif integrators == 1:
+        form = "integrating with a lag" if kept else "integrating"
+    else:
+        form = ("delay", "first order", "second order")[len(kept)]
+    return form, theta, kept
+
+
+def _plant(P) -> ct.TransferFunction:
+    """``P`` as a transfer function, after checking it is one we can use."""
+    if not isinstance(P, (ct.TransferFunction, ct.StateSpace)) or not P.issiso():
+        raise ValueError("P must be a single-input, single-output transfer function or state-space model "
+                         "(control.tf, control.ss)")
+    if not ct.isctime(P, strict=False):
+        raise ValueError("P must be continuous-time")
+    if isinstance(P, ct.StateSpace):
+        sizes = np.abs(np.linalg.eigvals(P.A)) if P.nstates else np.array([])
+        sizes = sizes[sizes > 0]
+        return as_tf(P, float(np.exp(np.mean(np.log(sizes)))) if len(sizes) else 1.0)
+    return P
+
+
+def _clustered(roots: np.ndarray) -> np.ndarray:
+    """The roots of a polynomial, with each repeated root at the mean of its
+    computed copies, which is far more accurate than any one copy."""
+    groups: list[list[complex]] = []
+    for r in sorted(roots, key=lambda z: (z.real, z.imag)):
+        for group in groups:
+            centre = np.mean(group)
+            if abs(r - centre) <= _CLUSTER * max(abs(centre), abs(r)):
+                group.append(r)
+                break
+        else:
+            groups.append([r])
+    return np.array([np.mean(group) for group in groups for _ in group], dtype=complex)
+
+
+def _real(roots: np.ndarray, what: str, complex_ok: bool) -> tuple[list[float], list[complex]]:
+    """The real roots, and the complex ones if ``complex_ok``. A pair damped
+    at least as much as ``_REAL`` counts as two real roots."""
+    real, other = [], []
+    for r in roots:
+        if abs(r.imag) <= 1e-9 * abs(r) or -r.real >= _REAL * abs(r):
+            real.append(-abs(r) if r.real < 0 else abs(r))
+        elif complex_ok:
+            other.append(complex(r))
+        else:
+            raise ValueError(f"P has complex {what} at s = {r.real:.4g} ± {abs(r.imag):.4g}j, and the half rule has no "
+                             f"rule for complex {what}")
+    return real, other
+
+
+def _factors(P, complex_ok: bool = False) -> tuple[float, int, list[float], list[float], list[float]]:
+    """``P`` in the half rule's terms: its gain without the integrators, the
+    number of integrators, its lags, the time constants of its zeros in the
+    left half plane, and the inverse time constants of those in the right
+    half plane. With ``complex_ok``, complex poles and zeros are allowed and
+    left out of the lags and zeros."""
+    G = _plant(P)
+    num = np.trim_zeros(np.atleast_1d(np.squeeze(G.num[0][0])).astype(float), "f")
+    den = np.trim_zeros(np.atleast_1d(np.squeeze(G.den[0][0])).astype(float), "f")
+    if not len(num):
+        raise ValueError("P is zero")
+    if len(num) > len(den):
+        raise ValueError("P has more zeros than poles")
+    poles, zeros = np.roots(den), np.roots(num)
+    scale = float(np.max(np.abs(np.concatenate([poles, zeros])), initial=0.0)) or 1.0
+    at_zero = np.abs(poles) <= 1e-9 * scale
+    integrators = int(np.sum(at_zero))
+    moving = poles[~at_zero]
+    if np.any(np.abs(zeros) <= 1e-9 * scale):
+        raise ValueError("P has a zero at s = 0, which cancels a controller's integral action")
+    for p in moving:
+        if p.real >= -1e-9 * abs(p):
+            raise ValueError(f"P has an unstable or undamped pole at s = {complex(p):.4g}; SIMC and AMIGO have no rule "
+                             "for such plants. pidtune can design for them")
+    gain = float(num[-1] / den[-1 - integrators])
+    real_poles, _ = _real(_clustered(moving), "poles", complex_ok)
+    real_zeros, _ = _real(_clustered(zeros), "zeros", complex_ok)
+    lags = [-1 / p for p in real_poles]
+    left = [-1 / z for z in real_zeros if z < 0]
+    right = [1 / z for z in real_zeros if z > 0]
+    return gain, integrators, lags, left, right
