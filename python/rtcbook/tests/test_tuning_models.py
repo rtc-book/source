@@ -79,6 +79,41 @@ def test_repeated_poles_from_polynomial_roots():
     assert (model.form, model.theta, model.lags) == ("second order", approx(5.5, rel=1e-6), approx((1.5, 1), rel=1e-6))
 
 
+@pytest.mark.parametrize("m", [2, 3, 5, 8, 9, 10])
+def test_repeated_lag_between_other_lags(m):
+    # np.roots scatters the m copies of the lag 1 by about eps^(1/m): 10% for m = 10. The half rule keeps 10 and
+    # one copy of 1, adds half the next copy to it, and the rest goes to theta: 0.5 + (m - 2) + 0.1.
+    model = half_rule(1 / ((10 * s + 1) * (s + 1)**m * (0.1 * s + 1)), 2)
+    assert (model.theta, model.lags) == (approx(m - 1.4, rel=1e-6), approx((10, 1.5), rel=1e-6))
+
+
+def test_distinct_lags_a_few_percent_apart_stay_distinct():
+    # Not one repeated lag of 0.99: theta = 0.02 + 0.98/2 and tau1 = 1 + 0.98/2.
+    model = half_rule(1 / ((s + 1) * (0.98 * s + 1)), 1, delay=0.02)
+    assert (model.theta, model.lags) == (approx(0.51, rel=1e-9), approx((1.49,), rel=1e-9))
+
+
+def test_cycle_of_theta_takes_its_largest():
+    # With theta for tau_c in rules T1 to T3 there is no consistent theta here. At 0.5, the zero 2 meets the lag 10
+    # by rule T3 and leaves a lag of 0.5, and the zero 1 meets the lag 20 and leaves 1.5: lags 1.5, 0.5 and 0.2,
+    # so theta = 0.5 + 0.2/2 = 0.6. At 0.6, the zero 2 leaves a lag of 1, which the zero 1 cancels: lags 20 and
+    # 0.2, so theta = 0.5. The larger is the conservative choice.
+    P = (s + 1) * (2 * s + 1) / ((20 * s + 1) * (10 * s + 1) * (0.2 * s + 1))
+    assert half_rule(P, 2, delay=0.5).theta == approx(0.6, rel=1e-12)
+
+
+def test_zero_with_no_lag_to_pair_suggests_pidtune():
+    with pytest.raises(ValueError, match="no lag for the half rule.*pidtune"):
+        half_rule((s + 1) / s, 1)
+
+
+@pytest.mark.parametrize("f", [lambda P: half_rule(P, 2), step_model])
+def test_three_integrators_say_when_no_pid_can_stabilize(f):
+    with pytest.raises(ValueError, match="three or more integrators.*Without zeros in P, no PID can stabilize") as error:
+        f(1 / s**3)
+    assert "can design for such plants" not in str(error.value)
+
+
 @pytest.mark.parametrize("P, order, message", [
     (1 / ((s - 1) * (s + 2)), 1, "unstable"),
     (1 / (s**2 + 0.2 * s + 1), 1, "complex poles"),

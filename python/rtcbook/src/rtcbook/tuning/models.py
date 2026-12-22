@@ -29,9 +29,12 @@ FORMS = ("delay", "first order", "second order", "integrating", "integrating wit
 HALF_RULE = "Skogestad's half rule"
 STEP_RULE = "Åström and Hägglund's 63% rule"
 _INTEGRATORS = {"integrating": 1, "integrating with a lag": 1, "double integrating": 2}
-_CLUSTER = 0.05  # roots this close, relative to their size, are one repeated root
+_LINK = 0.25  # roots closer than this, relative to their size, may be copies of one repeated root
+_SCATTER = 20.0  # m copies of a root scattered by less than this times eps^(1/m) are one root
 _REAL = 0.999  # a complex pair damped at least this much counts as two real roots
 _ITERATIONS = 50
+_NO_PID = ("Without zeros in P, no PID can stabilize it: the closed loop's characteristic polynomial lacks "
+           "the term in s^3. With zeros, try pidtune")
 
 
 @dataclass(frozen=True)
@@ -178,7 +181,7 @@ def half_rule(P, order: int, tau_c: float | None = None, delay: float = 0.0, T: 
     tau_c, delay, T = _check(tau_c=tau_c, delay=delay, T=T)
     gain, integrators, lags, left, right = _factors(P)
     if integrators > 2:
-        raise ValueError("P has three or more integrators; SIMC has no rule for that")
+        raise ValueError(f"P has three or more integrators, and SIMC has no rule for that. {_NO_PID}")
     if integrators == 2 and order == 1:
         raise ValueError("P has two integrators; SIMC's rule for them is a PID, from a model of order two")
     base = delay + (T / 2 if T else 0.0) + float(sum(right))
@@ -191,8 +194,9 @@ def half_rule(P, order: int, tau_c: float | None = None, delay: float = 0.0, T: 
         return (k, *_split(integrators, kept, base, order))
 
     # Rules T1 to T3 depend on theta, so theta is iterated. Where two values are both consistent, the start from
-    # the model without the zeros' approximations finds the larger; a cycle takes its largest. Given tau_c, or
-    # without zeros in the left half plane, one pass is enough.
+    # the model without the zeros' approximations finds the larger. Where none is, the iteration can cycle, and
+    # the model with the largest theta in the cycle is taken. Given tau_c, or without zeros in the left half
+    # plane, one pass is enough.
     if tau_c is not None or not left:
         k, form, theta, model_lags = reduced(tau_c)
     else:
@@ -201,8 +205,8 @@ def half_rule(P, order: int, tau_c: float | None = None, delay: float = 0.0, T: 
             k, form, theta, model_lags = reduced(seen[-1])
             match = [i for i, old in enumerate(seen) if abs(theta - old) <= 1e-12 * max(abs(theta), 1e-300)]
             if match:
-                if match[0] < len(seen) - 1:
-                    k, form, theta, model_lags = reduced(max(seen[match[0]:]))
+                if match[0] < len(seen) - 1:  # each theta of the cycle comes from the one before it
+                    k, form, theta, model_lags = max((reduced(c) for c in seen[match[0]:]), key=lambda m: m[2])
                 break
             seen.append(theta)
     citation = "Skogestad (2003), eqs. 10-12"
@@ -242,8 +246,10 @@ def step_model(P, delay: float = 0.0, T: float | None = None) -> Model:
     """
     _, delay, T = _check(tau_c=None, delay=delay, T=T)
     _, integrators, _, _, _ = _factors(P, complex_ok=True)
-    if integrators > 1:
-        raise ValueError("P has two or more integrators; AMIGO has no rule for that")
+    if integrators > 2:
+        raise ValueError(f"P has three or more integrators, and AMIGO has no rule for that. {_NO_PID}")
+    if integrators == 2:
+        raise ValueError("P has two integrators, and AMIGO has no rule for that. pidtune can design for such plants")
     G = _plant(P)
     num = np.trim_zeros(np.atleast_1d(np.squeeze(G.num[0][0])).astype(float), "f")
     den = np.trim_zeros(np.atleast_1d(np.squeeze(G.den[0][0])).astype(float), "f")
@@ -374,7 +380,8 @@ def _approximate(T0: float, k: float, lags: list[float], c: float) -> tuple[floa
     a = min(larger) if larger else None
     b = max(smaller) if smaller else None
     if a is None and b is None:
-        raise ValueError(f"P has a zero at s = {-1 / T0:.4g} and no lag for the half rule to pair it with")
+        raise ValueError(f"P has a zero at s = {-1 / T0:.4g} and no lag for the half rule to pair it with. "
+                         "pidtune can design for such plants")
     lags = list(lags)
     if b is not None and (a is None or (T0 / b < a / T0 and T0 / b < 1.6)):
         lags.remove(b)
@@ -432,17 +439,64 @@ def _plant(P) -> ct.TransferFunction:
 
 def _clustered(roots: np.ndarray) -> np.ndarray:
     """The roots of a polynomial, with each repeated root at the mean of its
-    computed copies, which is far more accurate than any one copy."""
-    groups: list[list[complex]] = []
-    for r in sorted(roots, key=lambda z: (z.real, z.imag)):
-        for group in groups:
-            centre = np.mean(group)
-            if abs(r - centre) <= _CLUSTER * max(abs(centre), abs(r)):
-                group.append(r)
-                break
-        else:
-            groups.append([r])
-    return np.array([np.mean(group) for group in groups for _ in group], dtype=complex)
+    computed copies, which is far more accurate than any one copy.
+
+    A root of multiplicity m comes back as m copies scattered by about
+    eps^(1/m) of its size: 1e-8 for a double root, 10% for m = 10. Roots
+    linked by gaps of less than ``_LINK`` are candidates. A group of m that
+    scatters by less than ``_SCATTER`` eps^(1/m) is one root; otherwise its
+    widest gap is cut, and each part is tried again. So distinct roots a few
+    percent apart stay distinct."""
+    roots = np.asarray(roots, dtype=complex)
+    out = roots.copy()
+    for group in _groups(roots):
+        out[group] = np.mean(roots[group])
+    return out
+
+
+def _groups(roots: np.ndarray) -> list[list[int]]:
+    """The indices of ``roots`` in groups that are each one root."""
+    n = len(roots)
+
+    def gap(i, j):
+        return abs(roots[i] - roots[j]) / max(abs(roots[i]), abs(roots[j]), np.finfo(float).tiny)
+
+    edges, nearest = [], {j: (gap(0, j), 0) for j in range(1, n)}  # Prim's minimum spanning tree
+    while nearest:
+        j = min(nearest, key=lambda k: nearest[k][0])
+        w, i = nearest.pop(j)
+        edges.append((w, i, j))
+        for k in nearest:
+            nearest[k] = min(nearest[k], (gap(j, k), j))
+    return _cut(list(range(n)), [e for e in edges if e[0] < _LINK], roots)
+
+
+def _cut(nodes: list[int], edges: list[tuple[float, int, int]], roots: np.ndarray) -> list[list[int]]:
+    """The parts of a forest of ``nodes`` that are each one root."""
+    part = {i: i for i in nodes}
+
+    def find(i):
+        while part[i] != i:
+            i = part[i]
+        return i
+
+    for _, i, j in edges:
+        part[find(i)] = find(j)
+    groups: dict[int, list[int]] = {}
+    for i in nodes:
+        groups.setdefault(find(i), []).append(i)
+    out = []
+    for group in groups.values():
+        z = roots[group]
+        centre = np.mean(z)
+        scatter = np.max(np.abs(z - centre)) / max(abs(centre), np.finfo(float).tiny)
+        if len(group) == 1 or scatter < _SCATTER * np.finfo(float).eps ** (1 / len(group)):
+            out.append(group)
+            continue
+        inside = [e for e in edges if e[1] in group]
+        widest = max(inside)
+        out += _cut(group, [e for e in inside if e is not widest], roots)
+    return out
 
 
 def _real(roots: np.ndarray, what: str, complex_ok: bool) -> tuple[list[float], list[complex]]:
