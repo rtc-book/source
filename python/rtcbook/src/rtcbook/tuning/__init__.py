@@ -1,30 +1,25 @@
-"""PID tuning by published methods.
+"""The PID tuner, which is the package pidtuner since rtcbook 0.9.0.
 
-:func:`pidtune` is the tuner. The parts it is made of can be used on their own:
-
-- :mod:`~rtcbook.tuning.designs`: one short function per design method for a
-  given crossover;
-- :mod:`~rtcbook.tuning.crossover`: the least load error at a given crossover;
-- :mod:`~rtcbook.tuning.optimal`: the least load error that a robust loop
-  allows, for when no crossover is given;
-- :mod:`~rtcbook.tuning.margins`: the analysis of a loop over all frequencies;
-- :mod:`~rtcbook.tuning.references`: the publications behind them.
-
-:func:`simc` and :func:`amigo` tune by published rules instead, from a simple model that
-:mod:`~rtcbook.tuning.models` reduces the plant to.
-
-This package imports only numpy, scipy and control.
+This module keeps the names of rtcbook 0.8 for programs that use them:
+``rtcbook.tuning.check_loop`` is ``pidtuner.check_loop``, the module
+``rtcbook.tuning.optimal`` is ``pidtuner.optimal``, and so on. ``pidtune`` is
+``pidtuner.pid_tune``. New programs can import pidtuner itself.
 """
 
-from .controllers import PID
-from .crossover import least_error_at
-from .margins import LoopCheck, check_loop
-from .models import Model, half_rule, step_model
-from .optimal import least_error, load_error
-from .references import REFERENCES, Reference
-from .result import TunedPID
-from .rules import amigo, simc
-from .tune import pidtune
+import sys
+from importlib import import_module
+
+from pidtuner import (PID, REFERENCES, LoopCheck, Model, Reference, TunedPID, amigo, check_loop, half_rule, least_error,
+                      least_error_at, load_error, pid_tune, simc, step_model)
+
+pidtune = pid_tune
+
+for _name in ("controllers", "crossover", "designs", "margins", "models", "noise", "optimal", "references", "result",
+              "rules", "tune"):
+    _module = import_module(f"pidtuner.{_name}")
+    sys.modules[f"{__name__}.{_name}"] = _module    # so that `import rtcbook.tuning.optimal` still works
+    globals()[_name] = _module
+del _name, _module
 
 __all__ = ["PID", "REFERENCES", "LoopCheck", "Model", "Reference", "TunedPID", "amigo", "check_loop", "half_rule", "least_error",
-           "least_error_at", "load_error", "pidtune", "simc", "step_model"]
+           "least_error_at", "load_error", "pid_tune", "pidtune", "simc", "step_model"]

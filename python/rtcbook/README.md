@@ -47,6 +47,8 @@ d.keys()
 
 ## Tuning a PID controller
 
+The tuner is the package [pidtuner](https://github.com/ricopicone/pidtuner) (`python-pidtuner` on PyPI), which `pip install rtcbook` installs too. `rtcbook.pidtune` is `pidtuner.pid_tune` under the name the book uses, and `rtcbook.simc`, `rtcbook.amigo` and `rtcbook.PID` are pidtuner's. Its warnings and error messages call the tuner `pid_tune`; `rtcbook.pid_tune` is the same function. The names of `rtcbook.tuning` still work.
+
 `rtcbook.pidtune()` designs a controller for the continuous loop `L` (plant times sensor). `kind` is `"PI"`, `"PID"` or `"PIDF"` (a PID with a filtered derivative). There are three ways to use it:
 
 - `pidtune(L, kind, wc, pm=60)`: the loop crosses 0 dB at `wc` rad/s with a phase margin of `pm` degrees.
@@ -166,7 +168,7 @@ One count now moves the output by 18 mV. The price is a higher load error, 0.320
 - With `Mn`, the search also finds the filter, so leave out `filter_ratio`. That can help even if the noise is fine: `Mn=C.Mn`, with the C of the first design, keeps the same number and lowers the load error from 0.234 to 0.152.
 - `Mn` applies only without a crossover. `C.Mn` is the value of any design, also of one with a crossover.
 - If a PIDF can't use the derivative part under your limit, you get a PI and a warning. If no design meets it, the `ValueError` gives an `Mn` that works, if there is one.
-- [A primer on Mn](https://github.com/rtc-book/source/blob/main/python/rtcbook/docs/pid-tuning.md#a-primer-on-mn) explains the theory and what `Mn` doesn't cover. You don't need it to use `Mn`.
+- [A primer on Mn](https://github.com/ricopicone/pidtuner/blob/main/docs/pid-tuning.md#a-primer-on-mn) explains the theory and what `Mn` doesn't cover. You don't need it to use `Mn`.
 
 ### Less random noise (optional)
 
@@ -181,7 +183,7 @@ C = rtcbook.pidtune(GP, "PIDF", T=0.005, noise=6, filter="measurement")  # load 
 - `filter="measurement"` gives another kind of PIDF, with a second-order filter on the whole measurement. It helps against random noise if the program samples fast, more than about 40 times the crossover frequency, or if the limit is strict. It doesn't help against jumps: for the same random noise, its jumps are usually larger.
 - **That PIDF has another formula:** (Kp + Ki/s + Kd·s)/(Tf²s²/2 + Tf·s + 1). Don't put its gains into the formula of the other one. `print(C)` says which one it is, and `C.tf` is right for both. In the C header it has two biquads instead of one.
 - `H2=...` instead of `noise` limits the H2 norm of C·S, the measure of noise in most papers. It needs no `T`, and only works with `filter="measurement"`. Use it to compare a design with published ones.
-- [Part 4 of the method note](https://github.com/rtc-book/source/blob/main/python/rtcbook/docs/pid-tuning.md#part-4-a-limit-on-random-noise) explains the two measures and the filter.
+- [Part 4 of the method note](https://github.com/ricopicone/pidtuner/blob/main/docs/pid-tuning.md#part-4-a-limit-on-random-noise) explains the two measures and the filter.
 
 ### Tuning rules
 
@@ -196,12 +198,12 @@ print(C.model)                                        # the model the rule used
 
 - Give a delay of the plant as `delay=`, not with `control.pade`: the rules would count a Padé factor as a lag and a zero, and they warn if they see one.
 - `C.Ms` is the peak of the sensitivity in the report. Part 5's table gives the program's own peaks, which are a little higher.
-- Both refuse plants their rules don't cover, such as unstable ones. The error suggests `pidtune`.
-- [Part 5 of the method note](https://github.com/rtc-book/source/blob/main/python/rtcbook/docs/pid-tuning.md#part-5-simc-and-amigo) gives the formulas, the reductions and how the rules compare with `pidtune`.
+- Both refuse plants their rules don't cover, such as unstable ones. The error suggests `pid_tune`, which is `pidtune`.
+- [Part 5 of the method note](https://github.com/ricopicone/pidtuner/blob/main/docs/pid-tuning.md#part-5-simc-and-amigo) gives the formulas, the reductions and how the rules compare with `pidtune`.
 
 ### Sources
 
-The design methods come from the literature: mainly Åström and Hägglund's 1984 paper on phase-margin tuning, Garpinger and Hägglund's 2008 paper on robust PID design, the 2007 paper of Karimi, Kunze and Longchamp on designs with a given crossover, the limits on measurement noise of Šekara and Mataušek (2012), Garpinger (2015) and Soltesz et al. (2017), and the tuning rules of Skogestad (2003) and Åström and Hägglund (2006). [How `pidtune()` designs a controller](https://github.com/rtc-book/source/blob/main/python/rtcbook/docs/pid-tuning.md) gives each formula and its source, and compares the designs with published ones.
+The design methods come from the literature: mainly Åström and Hägglund's 1984 paper on phase-margin tuning, Garpinger and Hägglund's 2008 paper on robust PID design, the 2007 paper of Karimi, Kunze and Longchamp on designs with a given crossover, the limits on measurement noise of Šekara and Mataušek (2012), Garpinger (2015) and Soltesz et al. (2017), and the tuning rules of Skogestad (2003) and Åström and Hägglund (2006). [How `pidtuner.pid_tune()` designs a controller](https://github.com/ricopicone/pidtuner/blob/main/docs/pid-tuning.md) gives each formula and its source, and compares the designs with published ones.
 
 ## Writing a controller to a C header
 
